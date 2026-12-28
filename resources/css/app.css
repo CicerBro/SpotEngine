@@ -596,6 +596,10 @@
         gap: 0.875rem;
     }
 
+    .page-header > :first-child {
+        flex: 1 1 16rem;
+    }
+
     .page-header h1 {
         font-size: clamp(1.6rem, 3.5vw, 2.05rem);
         font-weight: 750;
@@ -2055,7 +2059,7 @@
         gap: 0.55rem;
     }
     .spot-heading .page-header h1 {
-        max-width: 62rem;
+        text-wrap: pretty;
     }
     .spot-classification {
         display: flex;
