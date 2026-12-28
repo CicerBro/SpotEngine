@@ -172,6 +172,8 @@ type commandPool struct {
 	mu           sync.Mutex
 	reducedUntil time.Time
 	reducedSize  int
+	loginDelay   time.Duration
+	lastOpen     int
 }
 
 func (p *commandPool) reduce(size int) {
@@ -179,6 +181,30 @@ func (p *commandPool) reduce(size int) {
 	defer p.mu.Unlock()
 	p.reducedSize = size
 	p.reducedUntil = time.Now().Add(p.endpoint.manager.wait)
+}
+
+func (p *commandPool) loginBackoff() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pool := p.connections
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	// Back off once per failed wave, not once per socket in the wave.
+	now := time.Now()
+	open := len(pool.open)
+	switch {
+	case p.loginDelay == 0 || open > p.lastOpen:
+		p.loginDelay = p.endpoint.manager.wait
+	case !now.Before(p.reducedUntil):
+		p.loginDelay = min(2*p.loginDelay, time.Minute)
+	}
+	p.lastOpen = open
+	p.reducedSize = max(1, open+pool.opening)
+	p.reducedUntil = now.Add(p.loginDelay)
+	if pool.limit > p.reducedSize {
+		pool.limit = p.reducedSize
+		pool.notify()
+	}
 }
 
 func (p *commandPool) refresh(ctx context.Context) error {
@@ -212,6 +238,20 @@ func (p *commandPool) refresh(ctx context.Context) error {
 	limit := backgroundShare(e.Connections-e.reserve, active, p.command, rotation)
 	if time.Now().Before(p.reducedUntil) {
 		limit = min(limit, p.reducedSize)
+	} else if p.command == Enrich && p.reducedSize > 0 && limit > 0 {
+		// Probe a few slots at a time instead of replaying the initial login burst.
+		p.connections.mu.Lock()
+		open := len(p.connections.open)
+		p.connections.mu.Unlock()
+		if open >= limit {
+			p.reducedSize, p.loginDelay = 0, 0
+		} else {
+			probes := 4
+			if p.loginDelay > p.endpoint.manager.wait && open <= p.lastOpen {
+				probes = 1
+			}
+			limit = min(limit, open+probes)
+		}
 	}
 	p.connections.setLimit(limit)
 	return nil

@@ -2,15 +2,19 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"strconv"
 	"time"
 
 	"go.laravel.com/console"
 	"go.laravel.com/date"
 
+	"app/nntp"
 	"app/retrieval"
 	"app/services"
 )
@@ -33,7 +37,7 @@ func (command *Retrieve) Flags(flags *flag.FlagSet) {
 
 func (command *Retrieve) Run(ctx context.Context, c *console.Console) error {
 	c.Info("Checking available article ranges...")
-	display := batchDisplay{console: c, start: date.Now(ctx), unit: "articles"}
+	display := newBatchDisplay(c, "articles", date.Now(ctx))
 	options := command.options
 	options.Connections = display.connections
 	options.Progress = func(p retrieval.ScanProgress) {
@@ -45,9 +49,9 @@ func (command *Retrieve) Run(ctx context.Context, c *console.Console) error {
 	}
 	if c.Verbosity >= console.Verbose {
 		options.Timing = func(t retrieval.ScanTiming) {
+			stage := display.stageTimes(t.Setup, t.XOver, t.Processing, t.Write)
 			c.Verbosef("Setup + GROUP %s (%d checks) | XOVER %s (%d workers) | Processing %s (HEAD requests %d) | DB write %s",
-				t.Setup.Round(time.Millisecond), t.GroupChecks, t.XOver.Round(time.Millisecond), t.Workers,
-				t.Processing.Round(time.Millisecond), t.HeadRequests, t.Write.Round(time.Millisecond))
+				stage[0], t.GroupChecks, stage[1], t.Workers, stage[2], t.HeadRequests, stage[3])
 		}
 	}
 	summary, err := services.From(ctx).Retrieval.Retrieve(ctx, options)
@@ -72,28 +76,69 @@ func batchSizeFlag(flags *flag.FlagSet, size *int) {
 
 type batchDisplay struct {
 	console   *console.Console
+	paint     func(console.Tone, string) string
 	start     time.Time
 	unit      string
 	limit     int
+	depth     int
 	bar       *console.Progress
 	total     int64
 	processed int64
 	speed     string
 }
 
-func (d *batchDisplay) connections(limit int, pipelining bool) {
-	if limit == d.limit {
+func newBatchDisplay(c *console.Console, unit string, start time.Time) *batchDisplay {
+	// Paint detects stdout, but progress and verbose messages both go to stderr.
+	status := console.New(nil, c.Stderr(), c.Stderr())
+	return &batchDisplay{console: c, paint: status.Paint, start: start, unit: unit}
+}
+
+func (d *batchDisplay) stageTimes(times ...time.Duration) []string {
+	longest := slices.Max(times)
+	values := make([]string, len(times))
+	for i, elapsed := range times {
+		tone := console.Muted
+		if elapsed == longest && elapsed > 0 {
+			tone = console.Accent
+		}
+		values[i] = d.paint(tone, elapsed.Round(time.Millisecond).String())
+	}
+	return values
+}
+
+func (d *batchDisplay) warningCount(count int) string {
+	if count == 0 {
+		return d.paint(console.Muted, "0")
+	}
+	return d.paint(console.Warning, strconv.Itoa(count))
+}
+
+func (d *batchDisplay) connections(limit, pipelineDepth int) {
+	if limit == d.limit && pipelineDepth == d.depth {
 		return
 	}
-	d.limit = limit
+	d.limit, d.depth = limit, pipelineDepth
 	state := "off"
-	if pipelining {
-		state = "on"
+	if pipelineDepth > 0 {
+		state = fmt.Sprintf("on (depth %d)", pipelineDepth)
 	}
-	d.console.Infof("NNTP connection limit %d | HEAD pipelining %s", limit, state)
+	d.console.Infof("NNTP connection limit %s | HEAD pipelining %s",
+		d.paint(console.Accent, strconv.Itoa(limit)), d.paint(console.Info, state))
+}
+
+func (d *batchDisplay) headStatus(p retrieval.HeadProgress) string {
+	tone := console.Success
+	if p.Open < p.Limit {
+		tone = console.Warning
+	}
+	return fmt.Sprintf("HEAD %s in %s | NNTP connections: %s, %s opening, limit %d",
+		d.paint(console.Accent, fmt.Sprintf("%d/%d", p.Completed, p.Total)),
+		d.paint(console.Muted, p.Elapsed.Round(time.Second).String()),
+		d.paint(tone, fmt.Sprintf("%d open", p.Open)), d.warningCount(p.Opening), p.Limit)
 }
 
 func (d *batchDisplay) update(ctx context.Context, label string, processed, total int64, detail string) {
+	label = d.paint(console.Accent, label)
 	if d.bar == nil || d.total != total {
 		if d.bar != nil {
 			d.bar.Cancel("Updating the total for this run.")
@@ -106,6 +151,10 @@ func (d *batchDisplay) update(ctx context.Context, label string, processed, tota
 	}
 
 	speed, eta := batchTiming(processed, total, date.Now(ctx).Sub(d.start), d.unit)
+	if processed > 0 {
+		speed = d.paint(console.Success, speed)
+		eta = d.paint(console.Info, eta)
+	}
 	d.speed = speed
 	hint := fmt.Sprintf("%s | ETA %s | %s", speed, eta, detail)
 	if processed > d.processed {
@@ -122,9 +171,9 @@ func (d *batchDisplay) finish(ctx context.Context, operation string, summary ret
 	}
 	switch {
 	case ctx.Err() != nil || summary.Deferred:
-		d.bar.Cancel(operation + " paused.")
+		d.bar.Cancel(d.paint(console.Warning, operation+" paused."))
 	case err != nil:
-		d.bar.Fail(operation + " failed.")
+		d.bar.Fail(d.paint(console.Error, operation+" failed."))
 	default:
 		d.bar.Finish(operation + " complete at " + d.speed + ".")
 	}
@@ -143,8 +192,32 @@ type Enrich struct {
 	options retrieval.EnrichOptions
 }
 
-func (*Enrich) Name() string        { return "spot:enrich" }
-func (*Enrich) Description() string { return "Enrich pending spots and retry due failures" }
+func (*Enrich) Name() string         { return "spot:enrich" }
+func (*Enrich) Description() string  { return "Enrich pending spots and retry due failures" }
+func (*Enrich) Signals() []os.Signal { return console.ShutdownSignals() }
+
+const enrichDrainTimeout = 15 * time.Second
+
+func watchEnrichSignals(ctx context.Context, c *console.Console, stop chan<- struct{}, abort context.CancelFunc) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-c.Signals:
+		close(stop)
+		c.Warn("Finishing in-flight HEAD requests and sending QUIT. Press Ctrl+C again to force a stop.")
+	}
+	timer := time.NewTimer(enrichDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-c.Signals:
+		c.Warn("Forcing shutdown. Closing remaining connections.")
+	case <-timer.C:
+		c.Warnf("Shutdown timed out after %s. Closing remaining connections.", enrichDrainTimeout)
+	}
+	abort()
+}
 
 func (command *Enrich) Flags(flags *flag.FlagSet) {
 	batchSizeFlag(flags, &command.options.BatchSize)
@@ -156,29 +229,78 @@ func (command *Enrich) Flags(flags *flag.FlagSet) {
 
 func (command *Enrich) Run(ctx context.Context, c *console.Console) error {
 	c.Info("Checking spots eligible for enrichment...")
-	display := batchDisplay{console: c, start: date.Now(ctx), unit: "spots"}
+	display := newBatchDisplay(c, "spots", date.Now(ctx))
 	options := command.options
 	options.Connections = display.connections
 	var remaining int64
 	options.Progress = func(p retrieval.EnrichProgress) {
+		if p.Processed == 0 {
+			c.Infof("Eligible: %d | Planned: %d | Fetching HEADs for spots %s", p.Eligible, p.Total,
+				display.paint(console.Accent, fmt.Sprintf("%d-%d", p.First, p.Last)))
+		}
+		if p.LoginTimeouts+p.SetupTimeouts+p.QuotaRefusals > 0 {
+			c.Warnf("NNTP login timeouts: %s | Other setup timeouts: %s | Provider quota refusals: %s | %s",
+				display.warningCount(p.LoginTimeouts), display.warningCount(p.SetupTimeouts), display.warningCount(p.QuotaRefusals),
+				display.paint(console.Success, "Batch committed."))
+		}
 		remaining = max(0, p.Eligible-p.Processed)
 		display.update(ctx, fmt.Sprintf("Spots %d-%d", p.First, p.Last), p.Processed, p.Total,
-			fmt.Sprintf("%d enriched | ~%d left in queue", p.Enriched, remaining))
+			fmt.Sprintf("%s | ~%d left in queue", display.paint(console.Success, fmt.Sprintf("%d enriched", p.Enriched)), remaining))
 	}
 	if c.Verbosity >= console.Verbose {
 		options.Timing = func(t retrieval.EnrichTiming) {
-			c.Verbosef("Select %s | HEAD %s | Processing + fallback %s | DB write %s",
-				t.Selection.Round(time.Millisecond), t.Heads.Round(time.Millisecond),
-				t.Processing.Round(time.Millisecond), t.Write.Round(time.Millisecond))
+			stage := display.stageTimes(t.Selection, t.Heads, t.Processing, t.Write)
+			detail := fmt.Sprintf("%s, %d open", display.paint(console.Success, fmt.Sprintf("%.1f/s", t.HeadRate)), t.Open)
+			if t.AutoDepth > 0 {
+				detail += ", " + display.paint(console.Info, fmt.Sprintf("auto depth %d", t.AutoDepth))
+				if !t.Stable {
+					detail += display.paint(console.Muted, ", pool changed, sample skipped")
+				}
+			}
+			c.Verbosef("Select %s | HEAD %s (%s) | Processing + fallback %s | DB write %s",
+				stage[0], stage[1], detail, stage[2], stage[3])
+			if t.SelectedDepth > 0 {
+				c.Verbosef("Selected HEAD depth %s at %s (median).", display.paint(console.Info, strconv.Itoa(t.SelectedDepth)),
+					display.paint(console.Success, fmt.Sprintf("%.1f HEADs/s", t.SelectedRate)))
+			}
 		}
 	}
-	summary, err := services.From(ctx).Retrieval.Enrich(ctx, options)
+	options.Waiting = func(p retrieval.HeadProgress) {
+		status := display.headStatus(p)
+		if display.processed == 0 || p.Opening > 0 || p.Open < p.Limit || p.Limit != display.limit {
+			display.bar.Hint(status)
+			c.Verbose(status)
+		} else {
+			c.VeryVerbose(status)
+		}
+	}
+	runCtx, abort := context.WithCancel(ctx)
+	defer abort()
+	stop := make(chan struct{})
+	options.Stop = stop
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		watchEnrichSignals(runCtx, c, stop, abort)
+	}()
+	summary, err := services.From(ctx).Retrieval.Enrich(runCtx, options)
+	abort()
+	<-watched
+	select {
+	case <-stop:
+		err = console.Exit(130)
+		ctx = runCtx
+	default:
+	}
 	display.finish(ctx, "Enrichment", summary, err)
 	printRetrievalSummary(c, "Enrichment", summary, err)
 	if display.bar != nil {
 		c.Infof("Estimated eligible spots left in queue: %d.", remaining)
 	} else if err == nil && !summary.Skipped && !summary.Deferred {
 		c.Info("No eligible spots. No NNTP connections used.")
+	}
+	if ctx.Err() == nil && errors.Is(err, nntp.ErrLoginTimeout) {
+		c.Warn("Provider login timed out. Check the provider's connection limit and other active clients. Try a lower NNTP_CONNECTIONS or a longer NNTP_TIMEOUT.")
 	}
 	return err
 }

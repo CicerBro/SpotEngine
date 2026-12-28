@@ -95,7 +95,7 @@ type RetrieveOptions struct {
 	ReplayModeration bool
 	Limit            int64
 	Progress         func(ScanProgress)
-	Connections      func(limit int, pipelining bool)
+	Connections      func(limit, pipelineDepth int)
 	Timing           func(ScanTiming)
 }
 
@@ -114,25 +114,38 @@ type ScanProgress struct {
 }
 
 type EnrichOptions struct {
+	// Closing Stop drains outstanding HEAD replies. Canceling ctx aborts I/O.
+	Stop           <-chan struct{}
 	BatchSize      int
 	Scheduled      bool
 	RetryFailed    bool
 	ModerationOnly bool
 	Limit          int
 	Progress       func(EnrichProgress)
-	Connections    func(limit int, pipelining bool)
+	Waiting        func(HeadProgress)
+	Connections    func(limit, pipelineDepth int)
 	Timing         func(EnrichTiming)
 }
 
+type HeadProgress struct {
+	Open, Opening, Limit int
+	Completed, Total     int64
+	Elapsed              time.Duration
+}
+
 type EnrichTiming struct {
+	Stable                              bool
 	Selection, Heads, Processing, Write time.Duration
+	Open, AutoDepth, SelectedDepth      int
+	HeadRate, SelectedRate              float64
 }
 
 // First and Last are positions in this run. Eligible is the queue size at startup.
 type EnrichProgress struct {
-	First, Last        int64
-	Processed, Total   int64
-	Enriched, Eligible int64
+	First, Last                                 int64
+	Processed, Total                            int64
+	Enriched, Eligible                          int64
+	LoginTimeouts, SetupTimeouts, QuotaRefusals int
 }
 
 func (s *Service) Retrieve(ctx context.Context, options RetrieveOptions) (Summary, error) {
@@ -203,6 +216,8 @@ func (s *Service) run(ctx context.Context, command usenet.Command, name string, 
 		if !errors.Is(workErr, cause) {
 			workErr = errors.Join(workErr, cause)
 		}
+	case errors.Is(workErr, context.Canceled):
+		outcome = "interrupted"
 	case errors.Is(workErr, usenet.ErrCapacity), errors.Is(workErr, nntp.ErrQuota):
 		outcome = "deferred"
 		run.summary.Deferred = true

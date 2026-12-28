@@ -19,17 +19,20 @@ const (
 var nextPass atomic.Uint64
 
 type Batch struct {
-	endpoint    *endpoint
-	command     Command
-	running     *commandPool
-	pool        *pool
-	ctx         context.Context
-	cancel      context.CancelFunc
-	group       nntp.Group
-	freshest    int64
-	pass        uint64
-	size        int
-	groupChecks int
+	endpoint      *endpoint
+	command       Command
+	running       *commandPool
+	pool          *pool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	group         nntp.Group
+	freshest      int64
+	pass          uint64
+	size          int
+	groupChecks   int
+	loginTimeouts atomic.Int64
+	setupTimeouts atomic.Int64
+	quotaRefusals atomic.Int64
 
 	mu        sync.Mutex
 	leases    map[*Lease]struct{}
@@ -80,7 +83,50 @@ func (b *Batch) Freshest() int64 { return b.freshest }
 
 func (b *Batch) Size() int { return b.size }
 
-func (b *Batch) Pipelining() bool { return b.endpoint.NNTP.Pipeline }
+// HeadCapacity follows the command's live share while a batch is running.
+func (b *Batch) HeadCapacity() int {
+	if b.command != Enrich {
+		return b.size
+	}
+	limit, _ := b.pool.state()
+	return limit
+}
+
+func (b *Batch) LoginTimeouts() int { return int(b.loginTimeouts.Load()) }
+
+func (b *Batch) SetupTimeouts() int { return int(b.setupTimeouts.Load()) }
+
+func (b *Batch) QuotaRefusals() int { return int(b.quotaRefusals.Load()) }
+
+type ConnectionStats struct {
+	Open, Opening, Limit int
+	Established          uint64
+}
+
+func (b *Batch) Connections() ConnectionStats {
+	p := b.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return ConnectionStats{Open: len(p.open), Opening: p.opening, Limit: p.limit, Established: p.established}
+}
+
+func (b *Batch) AutoPipeline() bool {
+	return b.command == Enrich && b.endpoint.NNTP.Pipeline && b.endpoint.AutoPipeline
+}
+
+// PipelineDepth returns zero when HEAD pipelining is disabled.
+func (b *Batch) PipelineDepth() int {
+	if !b.endpoint.NNTP.Pipeline {
+		return 0
+	}
+	if b.endpoint.AutoPipeline {
+		return nntp.DefaultPipelineDepth
+	}
+	if depth := b.endpoint.NNTP.Limits.PipelineDepth; depth > 0 {
+		return depth
+	}
+	return nntp.DefaultPipelineDepth
+}
 
 // Only replacement sockets in this command change their compression negotiation.
 func (b *Batch) DisableCompression() {
@@ -251,6 +297,23 @@ func (b *Batch) acquire(ctx context.Context, fresh bool) (*Lease, error) {
 		_, changed := b.pool.state()
 		s, err := b.pool.take(ctx, fresh)
 		if err != nil {
+			if !fresh && b.command == Enrich && b.group.Name == "" {
+				if errors.Is(err, nntp.ErrTimeout) {
+					if errors.Is(err, nntp.ErrLoginTimeout) {
+						b.loginTimeouts.Add(1)
+					} else {
+						b.setupTimeouts.Add(1)
+					}
+					b.running.loginBackoff()
+				}
+				if errors.Is(err, nntp.ErrQuota) {
+					b.quotaRefusals.Add(1)
+					b.running.loginBackoff()
+					if b.Connections().Open > 0 {
+						return nil, err
+					}
+				}
+			}
 			if err := wait.retry(ctx, b, changed, err); err != nil {
 				return nil, err
 			}

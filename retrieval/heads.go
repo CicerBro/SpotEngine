@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"sync/atomic"
+	"time"
 
 	"go.laravel.com/date"
 
@@ -14,7 +15,7 @@ import (
 	"app/support/usenet"
 )
 
-const headsPerChunk = 16
+const sequentialHeadsPerChunk = 16
 
 type headOutcome struct {
 	lines     [][]byte
@@ -22,7 +23,35 @@ type headOutcome struct {
 	retryable bool
 }
 
-func fetchHeads(ctx context.Context, batch *usenet.Batch, requests []nntp.HeadRequest) ([]headOutcome, error) {
+func headChunkSize(count, connections, depth int) int {
+	perConnection := 1 + (count-1)/connections
+	if depth == 0 {
+		return min(sequentialHeadsPerChunk, perConnection)
+	}
+	if connections == 1 {
+		return min(depth, count)
+	}
+	// Spread a short final round across the pool instead of leaving most sockets idle.
+	rounds := 1 + (perConnection-1)/depth
+	return 1 + (perConnection-1)/rounds
+}
+
+type headOptions struct {
+	depth     int
+	completed *atomic.Int64
+	stop      <-chan struct{}
+}
+
+func stopping(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func fetchHeads(ctx context.Context, batch *usenet.Batch, requests []nntp.HeadRequest, options headOptions) ([]headOutcome, error) {
 	outcomes := make([]headOutcome, len(requests))
 	if len(requests) == 0 {
 		return outcomes, nil
@@ -33,46 +62,100 @@ func fetchHeads(ctx context.Context, batch *usenet.Batch, requests []nntp.HeadRe
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	width := min(headsPerChunk, 1+(len(requests)-1)/batch.Size())
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(batch.Size(), 1+(len(requests)-1)/width) {
-		workers.Go(func() {
-			for first := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				last := min(first+width, len(requests))
-				if err := fetchHeadChunk(ctx, batch, requests[first:last], outcomes[first:last]); err != nil {
-					cancel(fmt.Errorf("read HEAD batch: %w", err))
-					return
-				}
-			}
-		})
+	width := options.depth
+	if !batch.AutoPipeline() {
+		width = headChunkSize(len(requests), batch.Size(), options.depth)
 	}
-submit:
-	for first := 0; first < len(requests); first += width {
-		select {
-		case jobs <- first:
-		case <-ctx.Done():
-			break submit
+	// Stop logins and retries on shutdown, but keep the wire context live
+	// until every worker has read the replies it already requested.
+	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	defer stopDispatch()
+	acquireCtx, stopAcquiring := context.WithCancel(dispatchCtx)
+	defer stopAcquiring()
+	var next atomic.Int64
+	worker := func() error {
+		for acquireCtx.Err() == nil && !stopping(options.stop) {
+			lease, err := batch.Acquire(acquireCtx)
+			if err != nil {
+				if stopping(options.stop) || (errors.Is(err, context.Canceled) && acquireCtx.Err() != nil) {
+					return nil
+				}
+				if !errors.Is(err, nntp.ErrTimeout) && !errors.Is(err, nntp.ErrQuota) {
+					cancel(err)
+				}
+				return err
+			}
+			// Claim work only once connected. A slow login must never hold up a chunk.
+			first := int(next.Add(int64(width))) - width
+			if first >= len(requests) || stopping(options.stop) {
+				release(lease)
+				return nil
+			}
+			last := min(first+width, len(requests))
+			if last == len(requests) {
+				stopAcquiring()
+			}
+			if err := options.fetchHeadChunk(ctx, dispatchCtx, batch, lease, requests[first:last], outcomes[first:last]); err != nil {
+				if !stopping(options.stop) {
+					cancel(err)
+				}
+				return err
+			}
+			if options.completed != nil {
+				options.completed.Add(int64(last - first))
+			}
+		}
+		return nil
+	}
+
+	done := make(chan error)
+	active := 0
+	startWorkers := func(limit int) {
+		for active < limit && acquireCtx.Err() == nil {
+			active++
+			go func() { done <- worker() }()
 		}
 	}
-	close(jobs)
-	workers.Wait()
+	startWorkers(min(batch.Size(), 1+(len(requests)-1)/width))
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	stop := options.stop
+	var loginErr error
+	for active > 0 {
+		select {
+		case <-stop:
+			stopDispatch()
+			stop = nil
+		case err := <-done:
+			active--
+			if err != nil {
+				loginErr = err
+			}
+		case <-ticker.C:
+			remaining := len(requests) - int(next.Load())
+			if remaining > 0 {
+				startWorkers(min(batch.HeadCapacity(), active+1+(remaining-1)/width))
+			}
+		}
+	}
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
+	}
+	if stopping(options.stop) {
+		return nil, context.Canceled
+	}
+	if next.Load() < int64(len(requests)) {
+		return nil, loginErr
 	}
 	return outcomes, nil
 }
 
-func fetchHeadChunk(ctx context.Context, batch *usenet.Batch, requests []nntp.HeadRequest, outcomes []headOutcome) error {
-	lease, err := batch.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	results, batchErr := lease.Conn.HeadBatch(ctx, requests)
+func (o headOptions) fetchHeadChunk(ctx, dispatchCtx context.Context, batch *usenet.Batch, lease *usenet.Lease, requests []nntp.HeadRequest, outcomes []headOutcome) error {
+	results, batchErr := lease.Conn.HeadBatchUntil(ctx, requests, o.stop)
 	release(lease)
+	if stopping(o.stop) {
+		return context.Canceled
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -91,7 +174,7 @@ func fetchHeadChunk(ctx context.Context, batch *usenet.Batch, requests []nntp.He
 		if !errors.Is(result.Err, nntp.ErrUnresolved) && !errors.Is(result.Err, nntp.ErrTimeout) {
 			return result.Err
 		}
-		outcome, err := retryHead(ctx, batch, result.Request, errors.Is(result.Err, nntp.ErrTimeout))
+		outcome, err := o.retryHead(ctx, dispatchCtx, batch, result.Request, errors.Is(result.Err, nntp.ErrTimeout))
 		if err != nil {
 			return err
 		}
@@ -100,14 +183,17 @@ func fetchHeadChunk(ctx context.Context, batch *usenet.Batch, requests []nntp.He
 	return nil
 }
 
-func retryHead(ctx context.Context, batch *usenet.Batch, request nntp.HeadRequest, previousTimeout bool) (headOutcome, error) {
+func (o headOptions) retryHead(ctx, dispatchCtx context.Context, batch *usenet.Batch, request nntp.HeadRequest, previousTimeout bool) (headOutcome, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		lease, err := batch.AcquireFresh(ctx)
+		lease, err := batch.AcquireFresh(dispatchCtx)
 		if err != nil {
 			return headOutcome{}, err
 		}
-		results, batchErr := lease.Conn.HeadBatch(ctx, []nntp.HeadRequest{request})
+		results, batchErr := lease.Conn.HeadBatchUntil(ctx, []nntp.HeadRequest{request}, o.stop)
 		release(lease)
+		if stopping(o.stop) {
+			return headOutcome{}, context.Canceled
+		}
 		if ctx.Err() != nil {
 			return headOutcome{}, ctx.Err()
 		}
@@ -125,7 +211,7 @@ func retryHead(ctx context.Context, batch *usenet.Batch, request nntp.HeadReques
 			return headOutcome{}, result.Err
 		}
 		if previousTimeout {
-			if err := verifyProvider(ctx, batch); err != nil {
+			if err := verifyProvider(dispatchCtx, batch); err != nil {
 				return headOutcome{}, err
 			}
 			return headOutcome{retryable: true}, nil
@@ -168,7 +254,7 @@ func release(lease *usenet.Lease) {
 	}
 }
 
-func (s *Service) resolveMissing(ctx context.Context, command usenet.Command, requests []nntp.HeadRequest, outcomes []headOutcome) error {
+func (s *Service) resolveMissing(ctx context.Context, command usenet.Command, requests []nntp.HeadRequest, outcomes []headOutcome, stop <-chan struct{}) error {
 	fallback := s.providers.Fallback()
 	if fallback == "" || fallback == s.providers.Primary() {
 		return nil
@@ -184,12 +270,15 @@ func (s *Service) resolveMissing(ctx context.Context, command usenet.Command, re
 	if len(missing) == 0 {
 		return nil
 	}
+	if stopping(stop) {
+		return context.Canceled
+	}
 	batch, err := s.providers.BeginBatch(ctx, command, fallback, "")
 	if err != nil {
 		return err
 	}
 	defer batch.Close()
-	results, err := fetchHeads(ctx, batch, missing)
+	results, err := fetchHeads(ctx, batch, missing, headOptions{depth: batch.PipelineDepth(), stop: stop})
 	if err != nil {
 		return err
 	}

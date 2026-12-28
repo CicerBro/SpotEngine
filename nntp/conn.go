@@ -15,18 +15,21 @@ import (
 )
 
 var (
-	ErrClosed     = errors.New("NNTP connection closed")
-	ErrLimit      = errors.New("NNTP limit exceeded")
-	ErrMissing    = errors.New("NNTP article missing")
-	ErrProtocol   = errors.New("invalid NNTP reply")
-	ErrQuota      = errors.New("NNTP provider connection quota reached")
-	ErrTimeout    = errors.New("NNTP network operation timed out")
-	ErrUnresolved = errors.New("NNTP HEAD outcome unresolved")
+	ErrClosed       = errors.New("NNTP connection closed")
+	ErrLimit        = errors.New("NNTP limit exceeded")
+	ErrMissing      = errors.New("NNTP article missing")
+	ErrProtocol     = errors.New("invalid NNTP reply")
+	ErrQuota        = errors.New("NNTP provider connection quota reached")
+	ErrTimeout      = errors.New("NNTP network operation timed out")
+	ErrLoginTimeout = fmt.Errorf("%w during login", ErrTimeout)
+	ErrUnresolved   = errors.New("NNTP HEAD outcome unresolved")
 )
 
 const (
-	maxCommandBytes = 512
-	bufferSize      = 4096
+	DefaultPipelineDepth = 10
+	DefaultPipelineBytes = 2048
+	maxCommandBytes      = 512
+	bufferSize           = 4096
 )
 
 // Limits applies byte bounds to data including its line endings.
@@ -55,8 +58,8 @@ func (l Limits) defaults() (Limits, error) {
 		{&l.HeaderBytes, 2 << 20},
 		{&l.BodyBytes, 16 << 20},
 		{&l.CompressedBytes, 64 << 20},
-		{&l.PipelineDepth, 10},
-		{&l.PipelineBytes, 2048},
+		{&l.PipelineDepth, DefaultPipelineDepth},
+		{&l.PipelineBytes, DefaultPipelineBytes},
 	}
 	for _, bound := range bounds {
 		if *bound.value < 0 {
@@ -183,18 +186,20 @@ func (c *Conn) initialize(ctx context.Context) error {
 	}
 
 	if c.cfg.Username != "" {
-		status, _, err = c.command(ctx, "AUTHINFO USER "+c.cfg.Username, "AUTHINFO")
+		operation := "AUTHINFO USER"
+		status, _, err = c.command(ctx, operation+" "+c.cfg.Username, operation)
+		if err == nil && status.code == 381 {
+			operation = "AUTHINFO PASS"
+			status, _, err = c.command(ctx, operation+" "+c.cfg.Password, operation)
+		}
+		if errors.Is(err, ErrTimeout) {
+			return fmt.Errorf("%w (%s)", ErrLoginTimeout, operation)
+		}
 		if err != nil {
 			return err
 		}
-		if status.code == 381 {
-			status, _, err = c.command(ctx, "AUTHINFO PASS "+c.cfg.Password, "AUTHINFO")
-			if err != nil {
-				return err
-			}
-		}
 		if status.code != 281 {
-			return status.failure("AUTHINFO", 0)
+			return status.failure(operation, 0)
 		}
 	}
 	if c.cfg.Compression {
@@ -221,6 +226,21 @@ func (c *Conn) initialize(ctx context.Context) error {
 func (c *Conn) Usable() bool { return !c.closed.Load() }
 
 func (c *Conn) Compressed() bool { return c.compression }
+
+// Quit ends an idle session. An interrupted or unaligned connection must use Close.
+func (c *Conn) Quit(ctx context.Context) error {
+	defer c.Close()
+	finish, err := c.start(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	status, _, err := c.command(ctx, "QUIT", "QUIT")
+	if err == nil && status.code != 205 {
+		return status.failure("QUIT", 0)
+	}
+	return err
+}
 
 func (c *Conn) Close() error {
 	if c.closed.Swap(true) {

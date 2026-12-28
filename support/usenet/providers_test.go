@@ -71,6 +71,74 @@ func TestGroupKeepsHealthySocketsAfterPartialLoginFailure(t *testing.T) {
 	}
 }
 
+func TestLoginBackoffSlowsRepeatedFailuresUntilCapacityRecovers(t *testing.T) {
+	p := commandPool{
+		endpoint:    &endpoint{manager: &Manager{wait: 5 * time.Second}},
+		connections: newPool(43, nil),
+	}
+	for _, delay := range []time.Duration{5, 10, 20, 40, 60, 60} {
+		p.reducedUntil = time.Time{}
+		for range 4 {
+			p.loginBackoff()
+		}
+		if p.loginDelay != delay*time.Second {
+			t.Fatalf("cooldown %v, want %ds", p.loginDelay, delay)
+		}
+	}
+	p.connections.open[&socket{}] = struct{}{}
+	p.loginBackoff()
+	if p.loginDelay != 5*time.Second {
+		t.Fatalf("new connection did not reset the cooldown: %v", p.loginDelay)
+	}
+}
+
+func TestEnrichmentRecoversFromSevenToFortyThreeConnections(t *testing.T) {
+	db := providerTestDatabase(t)
+	server := newServer(t, healthyServer)
+	manager := New(db, Config{
+		Primary:     Provider{NNTP: nntp.Config{Address: server.address, Username: "fixture", ReadTimeout: 200 * time.Millisecond}},
+		Connections: 44, WebConnections: 1, CapacityWait: 250 * time.Millisecond,
+	})
+	t.Cleanup(manager.Close)
+	session := providerTestSession(t, manager, Enrich)
+	batch := providerTestBatch(t, manager, session.Context(), Enrich, "")
+	healthy := takeLeases(t, batch, 7)
+	server.stallLogin.Store(true)
+	if _, err := batch.Acquire(session.Context()); !errors.Is(err, nntp.ErrLoginTimeout) {
+		t.Fatalf("expected login timeout, got %v", err)
+	}
+	for _, lease := range healthy {
+		lease.Release()
+	}
+	batch.Close()
+
+	server.stallLogin.Store(false)
+	reduced := providerTestBatch(t, manager, session.Context(), Enrich, "")
+	if reduced.Size() != 7 {
+		t.Fatalf("expected seven healthy sockets, got %d", reduced.Size())
+	}
+	reduced.Close()
+	size := 7
+	within(t, func() bool {
+		next := providerTestBatch(t, manager, session.Context(), Enrich, "")
+		defer next.Close()
+		if next.Size() == size {
+			return false
+		}
+		if next.Size() < size || next.Size() > size+4 {
+			t.Fatalf("unexpected capacity change from %d to %d", size, next.Size())
+		}
+		size = next.Size()
+		for _, lease := range takeLeases(t, next, size) {
+			lease.Release()
+		}
+		return size == 43
+	})
+	if server.logins.Load() != 44 {
+		t.Fatalf("expected one failed login and 43 healthy ones, got %d attempts", server.logins.Load())
+	}
+}
+
 func TestRetrievalGroupCacheRefreshesOnExpiryOrGroupChange(t *testing.T) {
 	db := providerTestDatabase(t)
 	server := newServer(t, healthyServer)
@@ -142,6 +210,53 @@ func TestGroupChecksLagAndReplacementCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease.Release()
+}
+
+func TestEnrichmentCancellationClosesSocketsBeforeRestart(t *testing.T) {
+	db := providerTestDatabase(t)
+	server := newServer(t, healthyServer)
+	manager := New(db, Config{
+		Primary:     Provider{NNTP: nntp.Config{Address: server.address, Username: "fixture"}},
+		Connections: 4, WebConnections: 1,
+	})
+	t.Cleanup(manager.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	session, err := manager.AcquireCommand(ctx, Enrich)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	batch := providerTestBatch(t, manager, session.Context(), Enrich, "")
+	leases := takeLeases(t, batch, 2)
+	server.stallLogin.Store(true)
+	pending := takeAsync(batch)
+	within(t, func() bool { return server.logins.Load() == 3 })
+	leases[0].Release()
+	cancel()
+	select {
+	case result := <-pending:
+		if !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("interrupted login returned %v", result.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not interrupt login")
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	within(t, func() bool { return server.active.Load() == 0 })
+
+	if server.quits.Load() != 1 {
+		t.Fatalf("expected QUIT on the idle socket, got %d", server.quits.Load())
+	}
+	server.stallLogin.Store(false)
+	restarted := providerTestSession(t, manager, Enrich)
+	next := providerTestBatch(t, manager, restarted.Context(), Enrich, "")
+	takeLeases(t, next, 3)
+	if server.active.Load() != 3 {
+		t.Fatal("restart did not regain all three connections")
+	}
 }
 
 func TestCommandLockExcludesDuplicateAndCancelsDeadWriter(t *testing.T) {
@@ -568,9 +683,12 @@ func providerTestURL(t *testing.T, name string) string {
 }
 
 type testServer struct {
-	address string
-	active  atomic.Int32
-	opened  atomic.Int32
+	address    string
+	active     atomic.Int32
+	opened     atomic.Int32
+	logins     atomic.Int32
+	stallLogin atomic.Bool
+	quits      atomic.Int32
 }
 
 func healthyServer(int) (bool, int, int) { return true, 10, 2000 }
@@ -615,6 +733,19 @@ func newServer(t *testing.T, handle func(id int) (accept bool, first int, last i
 				}
 				scanner := bufio.NewScanner(conn)
 				for scanner.Scan() {
+					if scanner.Text() == "QUIT" {
+						server.quits.Add(1)
+						_, _ = fmt.Fprint(conn, "205 closing\r\n")
+						return
+					}
+					if scanner.Text() == "AUTHINFO USER fixture" {
+						stall := server.stallLogin.Load()
+						server.logins.Add(1)
+						if !stall {
+							_, _ = fmt.Fprint(conn, "281 OK\r\n")
+						}
+						continue
+					}
 					if group, ok := strings.CutPrefix(scanner.Text(), "GROUP "); ok {
 						if _, err := fmt.Fprintf(conn, "211 %d %d %d %s\r\n", last-first+1, first, last, group); err != nil {
 							return

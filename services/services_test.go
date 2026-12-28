@@ -31,3 +31,36 @@ func TestSpotnetVerificationDefaultsAndOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderPipelineDepth(t *testing.T) {
+	env := config.NewEnv(map[string]string{"NNTP_HOST": "primary.test"})
+	cfg := provider(env, "NNTP_").NNTP
+	if cfg.Pipeline || cfg.Limits.PipelineDepth != 10 || cfg.Limits.PipelineBytes != 2048 {
+		t.Fatal("expected pipelining off with the original depth and byte limits")
+	}
+	for _, value := range []string{"", "auto", "25"} {
+		vars := map[string]string{"NNTP_HOST": "primary.test", "NNTP_FALLBACK_HOST": "fallback.test", "NNTP_PIPELINE": "true"}
+		if value != "" {
+			vars["NNTP_PIPELINE_DEPTH"] = value
+		}
+		env := config.NewEnv(vars)
+		primary, fallback := provider(env, "NNTP_"), provider(env, "NNTP_FALLBACK_")
+		if err := env.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if value == "25" {
+			if primary.AutoPipeline || primary.NNTP.Limits.PipelineDepth != 25 || fallback.NNTP.Limits.PipelineDepth != 25 {
+				t.Fatal("numeric override did not pin both providers")
+			}
+		} else if !primary.AutoPipeline || primary.NNTP.Limits.PipelineDepth != 100 || fallback.AutoPipeline || fallback.NNTP.Limits.PipelineDepth != 10 {
+			t.Fatal("automatic tuning should apply to primary enrichment only")
+		}
+	}
+	for _, value := range []string{"0", "-1", "101", "bad"} {
+		env := config.NewEnv(map[string]string{"NNTP_HOST": "primary.test", "NNTP_PIPELINE_DEPTH": value})
+		provider(env, "NNTP_")
+		if env.Err() == nil {
+			t.Errorf("accepted invalid pipeline depth %q", value)
+		}
+	}
+}

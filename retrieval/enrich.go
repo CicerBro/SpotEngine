@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/date"
@@ -37,6 +38,7 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 	var skipped []int64
 	eligibleAt := date.Now(ctx)
 	var progress EnrichProgress
+	var tuner headTuner
 	if options.Progress != nil {
 		var ready, due int64
 		err := run.conn.QueryRowContext(ctx, `SELECT
@@ -56,6 +58,9 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 	}
 
 	nextBatch := func(inFlight []spots.Spot) (*enrichmentBatch, error) {
+		if stopping(options.Stop) {
+			return nil, context.Canceled
+		}
 		selected := run.summary.Processed + int64(len(inFlight))
 		width := options.BatchSize
 		if limit > 0 {
@@ -83,7 +88,7 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 			}
 		}
 		return &enrichmentBatch{
-			candidates: candidates, width: width,
+			candidates: candidates, width: width, tuner: &tuner, stop: options.Stop,
 			timing: EnrichTiming{Selection: date.Now(ctx).Sub(started)},
 		}, nil
 	}
@@ -94,8 +99,12 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
-		cancel()
+		// During shutdown a prefetch may still be reading its last window.
+		defer cancel()
 		if batch != nil {
+			if !stopping(options.Stop) {
+				cancel()
+			}
 			<-batch.done
 		}
 	}()
@@ -117,14 +126,19 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 			return err
 		}
 		if options.Connections != nil {
-			options.Connections(current.connections, current.pipelining)
+			options.Connections(current.primary.Size(), current.depth)
 		}
 
 		// Select on the writer's session during HEAD I/O. Only one batch may run ahead.
 		next, selectErr := nextBatch(current.candidates)
-		<-current.done
+		current.wait(ctx, options.Waiting)
 		if current.err != nil {
-			return current.err
+			return fmt.Errorf("spots %d-%d not committed (%d/%d HEADs completed in %s): %w",
+				run.summary.Processed+1, run.summary.Processed+count, current.completed.Load(), count,
+				current.timing.Heads.Round(time.Millisecond), current.err)
+		}
+		if stopping(options.Stop) {
+			return context.Canceled
 		}
 		batch = next
 		if batch != nil {
@@ -134,6 +148,9 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 		results, err := current.results(ctx, s, usenet.Enrich)
 		if err != nil {
 			return err
+		}
+		if stopping(options.Stop) {
+			return context.Canceled
 		}
 		writeStarted := date.Now(ctx)
 		stats, unresolved, err := run.writeEnrichment(ctx, current.candidates, results)
@@ -158,10 +175,17 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 			}
 			progress.Processed = run.summary.Processed
 			progress.Enriched = run.summary.Enriched
-			options.Progress(progress)
+			committed := progress
+			committed.LoginTimeouts = current.primary.LoginTimeouts()
+			committed.SetupTimeouts = current.primary.SetupTimeouts()
+			committed.QuotaRefusals = current.primary.QuotaRefusals()
+			options.Progress(committed)
 		}
 		if options.Timing != nil {
 			options.Timing(current.timing)
+		}
+		if stopping(options.Stop) {
+			return context.Canceled
 		}
 		if selectErr != nil {
 			return selectErr
@@ -259,33 +283,69 @@ func candidateQuota(width, retriesLeft int, retryFailed bool, rank int64) spots.
 }
 
 type enrichmentBatch struct {
-	candidates  []spots.Spot
-	width       int
-	ready       chan error
-	done        chan struct{}
-	connections int
-	pipelining  bool
-	requests    []nntp.HeadRequest
-	outcomes    []headOutcome
-	err         error
-	timing      EnrichTiming
+	stop       <-chan struct{}
+	candidates []spots.Spot
+	width      int
+	ready      chan error
+	done       chan struct{}
+	primary    *usenet.Batch
+	tuner      *headTuner
+	depth      int
+	started    time.Time
+	completed  atomic.Int64
+	requests   []nntp.HeadRequest
+	outcomes   []headOutcome
+	err        error
+	timing     EnrichTiming
 }
 
 func (b *enrichmentBatch) start(ctx context.Context, s *Service) {
 	b.ready, b.done = make(chan error, 1), make(chan struct{})
+	b.started = date.Now(ctx)
 	go func() {
 		defer close(b.done)
-		started := date.Now(ctx)
 		b.err = b.fetch(ctx, s, usenet.Enrich)
-		b.timing.Heads = date.Now(ctx).Sub(started)
+		b.timing.Heads = date.Now(ctx).Sub(b.started)
 	}()
+}
+
+func (b *enrichmentBatch) wait(ctx context.Context, report func(HeadProgress)) {
+	if report == nil {
+		<-b.done
+		return
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-b.done:
+			return
+		case <-ticker.C:
+			connections := b.primary.Connections()
+			report(HeadProgress{
+				Open: connections.Open, Opening: connections.Opening, Limit: connections.Limit, Completed: b.completed.Load(),
+				Total: int64(len(b.candidates)), Elapsed: date.Now(ctx).Sub(b.started),
+			})
+		}
+	}
 }
 
 func (b *enrichmentBatch) fetch(ctx context.Context, s *Service, command usenet.Command) error {
 	primary, err := s.providers.BeginBatch(ctx, command, s.providers.Primary(), "")
+	var before usenet.ConnectionStats
 	if err == nil {
 		defer primary.Close()
-		b.connections, b.pipelining = primary.Size(), primary.Pipelining()
+		b.primary = primary
+		b.depth = primary.PipelineDepth()
+		if primary.AutoPipeline() {
+			before = primary.Connections()
+			connections := before.Open
+			if connections == 0 {
+				connections = primary.Size()
+			}
+			b.depth = b.tuner.depth(len(b.candidates), connections)
+			b.timing.AutoDepth = b.depth
+		}
 	}
 	if b.ready != nil {
 		b.ready <- err
@@ -297,12 +357,27 @@ func (b *enrichmentBatch) fetch(ctx context.Context, s *Service, command usenet.
 	for index, candidate := range b.candidates {
 		b.requests[index] = nntp.HeadRequest{MessageID: candidate.MessageID}
 	}
-	b.outcomes, err = fetchHeads(ctx, primary, b.requests)
+	started := date.Now(ctx)
+	b.outcomes, err = fetchHeads(ctx, primary, b.requests, headOptions{depth: b.depth, completed: &b.completed, stop: b.stop})
+	elapsed := date.Now(ctx).Sub(started)
+	after := primary.Connections()
+	b.timing.Open = after.Open
+	if elapsed > 0 {
+		b.timing.HeadRate = float64(len(b.requests)) / elapsed.Seconds()
+	}
+	if err == nil && primary.AutoPipeline() {
+		// Failed probes change the limit but do not change the sockets doing the work.
+		b.timing.Stable = before.Open > 0 && before.Open == after.Open && before.Established == after.Established
+		if b.timing.Stable && len(b.requests) == b.width && b.tuner.observe(elapsed) {
+			b.timing.SelectedDepth = b.tuner.depths[0]
+			b.timing.SelectedRate = b.tuner.bestRate
+		}
+	}
 	return err
 }
 
 func (b *enrichmentBatch) results(ctx context.Context, s *Service, command usenet.Command) ([]spots.Result, error) {
-	if err := s.resolveMissing(ctx, command, b.requests, b.outcomes); err != nil {
+	if err := s.resolveMissing(ctx, command, b.requests, b.outcomes, b.stop); err != nil {
 		return nil, err
 	}
 	results := make([]spots.Result, len(b.outcomes))

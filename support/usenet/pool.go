@@ -28,15 +28,16 @@ func (s *socket) close() {
 }
 
 type pool struct {
-	mu      sync.Mutex
-	limit   int
-	opening int
-	open    map[*socket]struct{}
-	idle    []*socket
-	changed chan struct{}
-	closed  bool
-	noIdle  bool
-	dial    func(context.Context) (*socket, error)
+	mu          sync.Mutex
+	limit       int
+	opening     int
+	established uint64
+	open        map[*socket]struct{}
+	idle        []*socket
+	changed     chan struct{}
+	closed      bool
+	noIdle      bool
+	dial        func(context.Context) (*socket, error)
 }
 
 func newPool(limit int, dial func(context.Context) (*socket, error)) *pool {
@@ -104,6 +105,7 @@ func (p *pool) take(ctx context.Context, fresh bool) (*socket, error) {
 		err = errPoolWait
 	default:
 		p.open[s] = struct{}{}
+		p.established++
 	}
 	p.notify()
 	p.mu.Unlock()
@@ -117,8 +119,9 @@ func (p *pool) take(ctx context.Context, fresh bool) (*socket, error) {
 func (p *pool) put(s *socket, discard bool) {
 	p.mu.Lock()
 	_, tracked := p.open[s]
-	discard = discard || p.noIdle || !tracked || len(p.open) > p.limit || !s.conn.Usable()
-	if discard {
+	discard = discard || p.noIdle || !tracked || !s.conn.Usable()
+	retire := len(p.open) > p.limit
+	if discard || retire {
 		delete(p.open, s)
 	} else {
 		p.idle = append(p.idle, s)
@@ -127,6 +130,8 @@ func (p *pool) put(s *socket, discard bool) {
 	p.mu.Unlock()
 	if discard {
 		s.close()
+	} else if retire {
+		quitIdle([]*socket{s})
 	}
 }
 
@@ -148,9 +153,7 @@ func (p *pool) setLimit(limit int) {
 	}
 	p.notify()
 	p.mu.Unlock()
-	for _, s := range retired {
-		s.close()
-	}
+	quitIdle(retired)
 }
 
 func (p *pool) close() {
@@ -160,11 +163,31 @@ func (p *pool) close() {
 		return
 	}
 	p.closed = true
-	sockets := p.open
+	sockets, idle := p.open, p.idle
+	for _, s := range idle {
+		delete(sockets, s)
+	}
 	p.open, p.idle = nil, nil
 	p.notify()
 	p.mu.Unlock()
 	for s := range sockets {
 		s.close()
 	}
+	quitIdle(idle)
+}
+
+func quitIdle(idle []*socket) {
+	if len(idle) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var quitting sync.WaitGroup
+	for _, s := range idle {
+		quitting.Go(func() {
+			_ = s.conn.Quit(ctx)
+			s.close()
+		})
+	}
+	quitting.Wait()
 }

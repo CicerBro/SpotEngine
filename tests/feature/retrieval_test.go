@@ -9,16 +9,21 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.laravel.com/console"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 
+	"app/commands"
 	"app/nntp"
 	"app/nntp/nntptest"
 	"app/retrieval"
@@ -115,6 +120,149 @@ func TestEnrichmentCommandReportsCommittedProgressAndRemainingQueue(t *testing.T
 		AssertErrorOutputContains("0 items processed")
 }
 
+func TestEnrichmentReportsLoginTimeoutBeforeFirstCommit(t *testing.T) {
+	client := tests.Committed(t)
+	ctx := client.Context()
+	seedRetrievalSpot(t, ctx, "pending@example.test")
+	address := nntptest.Listen(t, nil, []nntptest.Step{
+		greeting(),
+		{Command: "AUTHINFO USER fixture-login", Reply: []string{"381 password required\r\n"}},
+		{Command: "AUTHINFO PASS fixture-secret", Wait: make(chan struct{})},
+	})
+	manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
+		Primary: usenet.Provider{NNTP: nntp.Config{
+			Address: address, Username: "fixture-login", Password: "fixture-secret", ReadTimeout: 3 * time.Second,
+		}},
+		Connections: 2, WebConnections: 1,
+	})
+	t.Cleanup(manager.Close)
+	services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+
+	client.Command("spot:enrich -v").AssertFailed().
+		AssertErrorOutputContains("Eligible: 1 | Planned: 1 | Fetching HEADs for spots 1-1").
+		AssertErrorOutputContains("0 open, 1 opening").
+		AssertErrorOutputContains("spots 1-1 not committed (0/1 HEADs completed").
+		AssertErrorOutputContains("opening primary connection failed after").
+		AssertErrorOutputContains("timed out during login (AUTHINFO PASS)").
+		AssertErrorOutputContains("NNTP_CONNECTIONS").
+		AssertErrorOutputMissing("fixture-login").
+		AssertErrorOutputMissing("fixture-secret")
+	client.AssertDatabaseHas("spots", db.Values{"message_id": "pending@example.test", "enrichment_state": "pending", "enrichment_attempts": 0})
+}
+
+func TestEnrichmentFinishesBatchWithOneLoginTimeout(t *testing.T) {
+	client := tests.Committed(t)
+	ctx := client.Context()
+	const login = "AUTHINFO USER fixture"
+	stalled := make(chan struct{}, 1)
+	healthy := []nntptest.Step{greeting(), {Command: login, Wait: stalled, Reply: []string{"281 OK\r\n"}}}
+	for i := range 8 {
+		seedRetrievalSpot(t, ctx, fmt.Sprintf("spot%d@example.test", i))
+		id := fmt.Sprintf("spot%d@example.test", 7-i)
+		step := headReply("HEAD <"+id+">", 0, id, true)
+		if i < 3 {
+			// Keep the healthy socket busy past the other login's deadline.
+			step.NoCommandFor = 120 * time.Millisecond
+		}
+		healthy = append(healthy, step)
+	}
+	address := nntptest.Listen(t, nil,
+		[]nntptest.Step{greeting(), {Command: login, Received: stalled, Wait: make(chan struct{})}},
+		healthy,
+	)
+	manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
+		Primary: usenet.Provider{NNTP: nntp.Config{
+			Address: address, Username: "fixture", ReadTimeout: 250 * time.Millisecond,
+			Pipeline: true, Limits: nntp.Limits{PipelineDepth: 1},
+		}},
+		Connections: 3, WebConnections: 1,
+	})
+	t.Cleanup(manager.Close)
+	services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+
+	client.Command("spot:enrich --batch-size=4 -v").AssertSuccessful().
+		AssertErrorOutputContains("NNTP connection limit 2").
+		AssertErrorOutputContains("NNTP login timeouts: 1").
+		AssertErrorOutputContains("NNTP connection limit 1").
+		AssertErrorOutputContains("8 items processed, 0 added, 8 enriched")
+	client.AssertDatabaseMissing("spots", db.Values{"enrichment_state": "pending"})
+	client.AssertDatabaseMissing("spots", db.Values{"enrichment_state": "retryable"})
+}
+
+func TestEnrichmentRecoversCapacityDuringTheSameBatch(t *testing.T) {
+	client := tests.Committed(t)
+	ctx := client.Context()
+	seedRetrievalSpot(t, ctx, "old@example.test")
+	seedRetrievalSpot(t, ctx, "new@example.test")
+	first := make(chan struct{}, 1)
+	recovered := make(chan struct{}, 1)
+	login := nntptest.Step{Command: "AUTHINFO USER fixture", Reply: []string{"281 OK\r\n"}}
+	newest := headReply("HEAD <new@example.test>", 0, "new@example.test", true)
+	oldest := headReply("HEAD <old@example.test>", 0, "old@example.test", true)
+	// Only a replacement worker can finish while the first HEAD is outstanding.
+	newest.Received, newest.Wait = first, recovered
+	oldest.Received = recovered
+	address := nntptest.Listen(t, nil,
+		[]nntptest.Step{greeting(), login, newest},
+		[]nntptest.Step{greeting(), {Command: login.Command, Wait: first, Reply: []string{"502 Too many connections\r\n"}}},
+		[]nntptest.Step{greeting(), login, oldest},
+	)
+	manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
+		Primary: usenet.Provider{NNTP: nntp.Config{
+			Address: address, Username: "fixture", ReadTimeout: 5 * time.Second,
+		}},
+		Connections: 3, WebConnections: 1, CapacityWait: 100 * time.Millisecond,
+	})
+	t.Cleanup(manager.Close)
+	services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+
+	client.Command("spot:enrich --batch-size=2 -v").AssertSuccessful().
+		AssertErrorOutputContains("2 open").
+		AssertErrorOutputContains("Provider quota refusals: 1").
+		AssertErrorOutputContains("2 items processed, 0 added, 2 enriched")
+}
+
+func TestEnrichmentTunesDepthWhileAdditionalLoginsAreRefused(t *testing.T) {
+	client := tests.Committed(t)
+	ctx := client.Context()
+	healthy := []nntptest.Step{greeting()}
+	var replies []string
+	for i := range 100 {
+		seedRetrievalSpot(t, ctx, fmt.Sprintf("probe%d@example.test", i))
+		id := fmt.Sprintf("probe%d@example.test", 99-i)
+		step := headReply("HEAD <"+id+">", 0, id, true)
+		healthy = append(healthy, nntptest.Step{Command: step.Command})
+		replies = append(replies, step.Reply...)
+		if len(replies) == 10 || i >= 80 && len(replies) == 5 {
+			healthy = append(healthy, nntptest.Step{NoCommandFor: 20 * time.Millisecond, Reply: replies})
+			replies = nil
+		}
+	}
+	first := make(chan struct{}, 1)
+	healthy[1].Received = first
+	scripts := [][]nntptest.Step{healthy}
+	for i := range 5 {
+		refusal := nntptest.Step{Reply: []string{"400 Too many connections\r\n"}}
+		if i == 0 {
+			refusal.Wait = first
+		}
+		scripts = append(scripts, []nntptest.Step{refusal})
+	}
+	manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
+		Primary: usenet.Provider{AutoPipeline: true, NNTP: nntp.Config{
+			Address: nntptest.Listen(t, nil, scripts...), Pipeline: true, ReadTimeout: time.Second,
+		}},
+		Connections: 3, WebConnections: 1, CapacityWait: time.Millisecond,
+	})
+	t.Cleanup(manager.Close)
+	services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+
+	client.Command("spot:enrich --batch-size=20 -v").AssertSuccessful().
+		AssertErrorOutputContains("Provider quota refusals: 1").
+		AssertErrorOutputContains("1 open, auto depth 5").
+		AssertErrorOutputContains("100 items processed, 0 added, 100 enriched")
+}
+
 func TestManualEnrichmentDrainsBeyondTheScheduledLimit(t *testing.T) {
 	client := tests.Committed(t)
 	ctx := client.Context()
@@ -196,6 +344,124 @@ func TestEnrichmentPrefetchesHeadsWhileThePreviousWriteIsBlocked(t *testing.T) {
 	client.AssertDatabaseHas("spots", db.Values{"message_id": "latest@example.test", "enrichment_state": "enriched"})
 	client.AssertDatabaseHas("spots", db.Values{"message_id": "new@example.test", "enrichment_state": "enriched"})
 	client.AssertDatabaseHas("spots", db.Values{"message_id": "old@example.test", "enrichment_state": "pending"})
+}
+
+type drainNotice chan struct{}
+
+func (n drainNotice) Write(data []byte) (int, error) {
+	if strings.Contains(string(data), "Finishing in-flight HEAD") {
+		close(n)
+	}
+	return len(data), nil
+}
+
+func TestEnrichmentInterruptDrainsHeadsBeforeQuit(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		pipeline, force bool
+	}{
+		{name: "pipelined", pipeline: true},
+		{name: "sequential"},
+		{name: "second interrupt", pipeline: true, force: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := tests.Committed(t)
+			ctx, cancel := context.WithTimeout(client.Context(), 5*time.Second)
+			defer cancel()
+			for i := range 6 {
+				seedRetrievalSpot(t, ctx, fmt.Sprintf("drain%d@example.test", i))
+			}
+			busy, quit := make(chan struct{}, 2), make(chan struct{}, 2)
+			reply, goodbye := make(chan struct{}), make(chan struct{})
+			head := nntptest.Step{Respond: func(command string) string {
+				if !strings.HasPrefix(command, "HEAD <drain") {
+					t.Errorf("unexpected command %q", command)
+				}
+				return ""
+			}}
+			script := []nntptest.Step{greeting(), head}
+			replies := "430 Missing\r\n"
+			if test.pipeline {
+				script = append(script, head)
+				replies += "430 Missing\r\n"
+			}
+			script = append(script, nntptest.Step{Received: busy, Wait: reply, Reply: []string{replies}})
+			if !test.force {
+				script = append(script, nntptest.Step{Command: "QUIT", Received: quit, Wait: goodbye, Reply: []string{"205 Closing\r\n"}})
+			}
+			manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
+				Primary: usenet.Provider{NNTP: nntp.Config{
+					Address: nntptest.Listen(t, nil, script, script), Pipeline: test.pipeline,
+					Limits: nntp.Limits{PipelineDepth: 2}, ReadTimeout: 10 * time.Second,
+				}},
+				Connections: 3, WebConnections: 1,
+			})
+			t.Cleanup(manager.Close)
+			services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+			signals := make(chan os.Signal, 2)
+			draining := make(drainNotice)
+			c := console.New(nil, io.Discard, draining)
+			c.Signals = signals
+			done := make(chan error, 1)
+			var command commands.Enrich
+			if test.force {
+				// Isolate forced network cancellation from a concurrent SQL query for the next batch.
+				flags := flag.NewFlagSet(command.Name(), flag.ContinueOnError)
+				command.Flags(flags)
+				if err := flags.Parse([]string{"--limit=6"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			go func() { done <- command.Run(ctx, c) }()
+			wait := func(event <-chan struct{}, name string) {
+				t.Helper()
+				select {
+				case <-event:
+				case err := <-done:
+					t.Fatalf("command exited before %s: %v", name, err)
+				case <-ctx.Done():
+					t.Fatalf("timed out waiting for %s", name)
+				}
+			}
+			for range 2 {
+				wait(busy, "HEAD")
+			}
+			signals <- os.Interrupt
+			wait(draining, "shutdown notice")
+			if test.force {
+				signals <- os.Interrupt
+			} else {
+				close(reply)
+				for range 2 {
+					wait(quit, "QUIT")
+				}
+				if duplicate, err := manager.AcquireCommand(ctx, usenet.Enrich); !errors.Is(err, usenet.ErrBusy) {
+					if duplicate != nil {
+						duplicate.Close()
+					}
+					t.Fatalf("lock released before QUIT replies: %v", err)
+				}
+				close(goodbye)
+			}
+			select {
+			case err := <-done:
+				var exit *console.ExitError
+				if !errors.As(err, &exit) || exit.Code != 130 {
+					t.Fatalf("unexpected interrupt result: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("command did not exit after shutdown")
+			}
+			assertRun(t, ctx, "enrich", "interrupted", 0, 0)
+			client.AssertDatabaseCount("spots", 6)
+			client.AssertDatabaseMissing("spots", db.Values{"enrichment_state": "retryable"})
+			restarted, err := manager.AcquireCommand(ctx, usenet.Enrich)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted.Close()
+		})
+	}
 }
 
 func TestEnrichmentResumesInterruptedPrefetch(t *testing.T) {

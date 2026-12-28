@@ -80,7 +80,7 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 		}
 		primary := batch.primary
 		if options.Connections != nil {
-			options.Connections(primary.Size(), primary.Pipelining())
+			options.Connections(primary.Size(), primary.PipelineDepth())
 		}
 		if batch.window.first == 0 {
 			if batch.state.boundary == 0 {
@@ -312,12 +312,12 @@ func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary
 	if len(requests) == 0 {
 		return 0, nil
 	}
-	results, err := fetchHeads(ctx, primary, requests)
+	results, err := fetchHeads(ctx, primary, requests, headOptions{depth: primary.PipelineDepth()})
 	primary.Close()
 	if err != nil {
 		return 0, err
 	}
-	if err := s.resolveMissing(ctx, usenet.Retrieve, requests, results); err != nil {
+	if err := s.resolveMissing(ctx, usenet.Retrieve, requests, results, nil); err != nil {
 		return 0, err
 	}
 	if err := s.parseHeads(ctx, requests, results, func(index int, result spots.Result) {

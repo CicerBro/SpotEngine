@@ -100,10 +100,29 @@ func spotnetParser(env *config.Env) spotnet.Parser {
 	}
 }
 
+func parsePipelineDepth(value string) (int, error) {
+	if value == "auto" {
+		return 0, nil
+	}
+	depth, err := strconv.Atoi(value)
+	if err != nil || depth < 1 || depth > 100 {
+		return 0, errors.New("must be auto or an integer from 1 to 100")
+	}
+	return depth, nil
+}
+
 func provider(env *config.Env, prefix string) usenet.Provider {
 	host := env.String(prefix + "HOST")
 	if host == "" {
 		return usenet.Provider{}
+	}
+	pipeline := env.Bool("NNTP_PIPELINE")
+	depth := env.Value("NNTP_PIPELINE_DEPTH", 0, parsePipelineDepth)
+	auto := pipeline && depth == 0 && prefix == "NNTP_"
+	if auto {
+		depth = 100
+	} else if depth == 0 {
+		depth = nntp.DefaultPipelineDepth
 	}
 	secure := env.Bool(prefix+"TLS", true)
 	port := 563
@@ -113,11 +132,14 @@ func provider(env *config.Env, prefix string) usenet.Provider {
 	addr := net.JoinHostPort(host, strconv.Itoa(env.Int(prefix+"PORT", port)))
 	timeout := time.Duration(env.Int("NNTP_TIMEOUT", 15)) * time.Second
 	return usenet.Provider{
-		Name: env.String(prefix+"NAME", addr),
+		Name:         env.String(prefix+"NAME", addr),
+		AutoPipeline: auto,
 		NNTP: nntp.Config{
 			Address: addr, TLS: secure, Username: env.String(prefix + "USERNAME"), Password: env.String(prefix + "PASSWORD"),
 			ConnectTimeout: timeout, ReadTimeout: timeout, WriteTimeout: timeout,
-			Pipeline: env.Bool("NNTP_PIPELINE"), Compression: env.Bool("NNTP_COMPRESS"),
+			Pipeline: pipeline, Compression: env.Bool("NNTP_COMPRESS"),
+			// Allow 128 bytes per HEAD on average while retaining a separate byte limit.
+			Limits: nntp.Limits{PipelineDepth: depth, PipelineBytes: max(nntp.DefaultPipelineBytes, 128*depth)},
 		},
 	}
 }

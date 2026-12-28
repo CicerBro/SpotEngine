@@ -2,9 +2,11 @@ package feature_test
 
 import (
 	"encoding/xml"
+	"fmt"
 	"net"
 	"net/url"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -74,4 +76,72 @@ func TestFreshScanToClientDownload(t *testing.T) {
 		t.Fatal("download differed from the supplied NZB")
 	}
 	client.AssertDatabaseHas("user_downloads", db.Values{"user_id": user.ID})
+}
+
+func TestEnrichmentPipelinesFiftyHeadsBeforeReadingReplies(t *testing.T) {
+	script := []nntptest.Step{greeting()}
+	var replies []string
+	var ids []string
+	for i := 0; i < 51; i++ {
+		id := fmt.Sprintf("pipeline-message-%04d@articles.example.test", i)
+		ids = append(ids, id)
+		step := headReply("HEAD <"+id+">", 0, id, true)
+		script = append(script, nntptest.Step{Command: step.Command})
+		replies = append(replies, step.Reply...)
+		if len(replies) == 50 {
+			script = append(script, nntptest.Step{NoCommandFor: 20 * time.Millisecond, Reply: replies})
+			replies = nil
+		}
+	}
+	script = append(script, nntptest.Step{Reply: replies})
+	host, port, err := net.SplitHostPort(nntptest.Listen(t, nil, script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tests.Committed(t, laraveltest.Env(map[string]string{
+		"NNTP_HOST": host, "NNTP_PORT": port, "NNTP_TLS": "false", "NNTP_TIMEOUT": "2",
+		"NNTP_CONNECTIONS": "2", "NNTP_WEB_CONNECTIONS": "1",
+		"NNTP_PIPELINE": "true", "NNTP_PIPELINE_DEPTH": "50", "NNTP_COMPRESS": "false",
+	}))
+	for i := len(ids) - 1; i >= 0; i-- {
+		seedRetrievalSpot(t, client.Context(), ids[i])
+	}
+	client.Command("spot:enrich --batch-size=51 -v").AssertSuccessful().
+		AssertErrorOutputContains("HEAD pipelining on (depth 50)").
+		AssertErrorOutputContains("51 enriched")
+}
+
+func TestEnrichmentAutoDepthChangesWindowsOnTheSameConnection(t *testing.T) {
+	script := []nntptest.Step{greeting()}
+	var ids []string
+	var replies []string
+	for i := range 70 {
+		id := fmt.Sprintf("auto-%03d@example.test", i)
+		ids = append(ids, id)
+		step := headReply("HEAD <"+id+">", 0, id, true)
+		script = append(script, nntptest.Step{Command: step.Command})
+		replies = append(replies, step.Reply...)
+		// One warmup batch, three samples at ten and three samples at five.
+		if len(replies) == 10 || i >= 40 && len(replies) == 5 {
+			script = append(script, nntptest.Step{NoCommandFor: 10 * time.Millisecond, Reply: replies})
+			replies = nil
+		}
+	}
+	host, port, err := net.SplitHostPort(nntptest.Listen(t, nil, script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tests.Committed(t, laraveltest.Env(map[string]string{
+		"NNTP_HOST": host, "NNTP_PORT": port, "NNTP_TLS": "false", "NNTP_TIMEOUT": "2",
+		"NNTP_CONNECTIONS": "2", "NNTP_WEB_CONNECTIONS": "1",
+		"NNTP_PIPELINE": "true", "NNTP_PIPELINE_DEPTH": "auto", "NNTP_COMPRESS": "false",
+	}))
+	for i := len(ids) - 1; i >= 0; i-- {
+		seedRetrievalSpot(t, client.Context(), ids[i])
+	}
+	client.Command("spot:enrich --batch-size=10 -v").AssertSuccessful().
+		AssertErrorOutputContains("auto depth 10").
+		AssertErrorOutputContains("auto depth 5").
+		AssertErrorOutputContains("Selected HEAD depth").
+		AssertErrorOutputContains("70 enriched")
 }

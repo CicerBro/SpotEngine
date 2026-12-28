@@ -36,9 +36,10 @@ const (
 )
 
 type Provider struct {
-	Name        string
-	NNTP        nntp.Config
-	Connections int
+	Name         string
+	NNTP         nntp.Config
+	AutoPipeline bool
+	Connections  int
 }
 
 type Config struct {
@@ -162,10 +163,15 @@ func (e *endpoint) dial(ctx context.Context, command Command, disableCompression
 	if disableCompression {
 		cfg.Compression = false
 	}
+	started := time.Now()
 	conn, err := nntp.Dial(ctx, cfg)
 	if err != nil {
 		claim.close()
-		return nil, err
+		role := "primary"
+		if e == e.manager.fallback {
+			role = "fallback"
+		}
+		return nil, fmt.Errorf("opening %s connection failed after %s: %w", role, time.Since(started).Round(time.Millisecond), err)
 	}
 	socket := &socket{conn: conn, slot: claim}
 	if claim != nil {

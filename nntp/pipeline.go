@@ -68,6 +68,12 @@ func (t headTarget) identifies(identity articleIdentity) bool {
 // ErrUnresolved. A timeout is attached to an individual result only when the
 // interrupted reply can be associated with that request.
 func (c *Conn) HeadBatch(ctx context.Context, requests []HeadRequest) ([]HeadResult, error) {
+	return c.HeadBatchUntil(ctx, requests, nil)
+}
+
+// HeadBatchUntil finishes reading the current window when stop closes.
+// Canceling ctx still interrupts I/O immediately.
+func (c *Conn) HeadBatchUntil(ctx context.Context, requests []HeadRequest, stop <-chan struct{}) ([]HeadResult, error) {
 	results := make([]HeadResult, len(requests))
 	for i, request := range requests {
 		results[i] = HeadResult{Request: request, Err: ErrUnresolved}
@@ -107,6 +113,11 @@ func (c *Conn) HeadBatch(ctx context.Context, requests []HeadRequest) ([]HeadRes
 			commands.WriteString(command)
 			commands.WriteString("\r\n")
 			last++
+		}
+		select {
+		case <-stop:
+			return results, context.Canceled
+		default:
 		}
 		if err := c.send(ctx, "HEAD", commands.String()); err != nil {
 			return results, err
