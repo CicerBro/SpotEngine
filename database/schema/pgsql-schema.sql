@@ -2,10 +2,10 @@
 -- PostgreSQL database dump
 --
 
-\restrict BS5MgkzoBivdpAqnbRBsdLCkZzJuRU0SvWjihcyJ83Sdk6cbafDunrxXkP5vXLA
+\restrict X4pWDSovyOGFoMcGEw0cDQgwHxE6eFHcmoYuh1yRgpjzpVVZccQ3BVJ21bgfKIe
 
--- Dumped from database version 18.4 (Debian 18.4-1.pgdg13+1)
--- Dumped by pg_dump version 18.4 (Debian 18.4-1.pgdg13+1)
+-- Dumped from database version 18.7 (Debian 18.7-1.pgdg13+5)
+-- Dumped by pg_dump version 18.7 (Debian 18.7-1.pgdg13+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -22,6 +22,28 @@ SET row_security = off;
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
+
+--
+-- Name: cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cache (
+    key character varying(255) NOT NULL,
+    value text NOT NULL,
+    expiration integer NOT NULL
+);
+
+
+--
+-- Name: cache_locks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cache_locks (
+    key character varying(255) NOT NULL,
+    owner character varying(255) NOT NULL,
+    expiration integer NOT NULL
+);
+
 
 --
 -- Name: categories; Type: TABLE; Schema: public; Owner: -
@@ -90,6 +112,40 @@ CREATE SEQUENCE public.failed_jobs_id_seq
 --
 
 ALTER SEQUENCE public.failed_jobs_id_seq OWNED BY public.failed_jobs.id;
+
+
+--
+-- Name: jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.jobs (
+    id bigint NOT NULL,
+    queue character varying(255) NOT NULL,
+    payload text NOT NULL,
+    attempts smallint NOT NULL,
+    reserved_at integer,
+    available_at integer NOT NULL,
+    created_at integer NOT NULL
+);
+
+
+--
+-- Name: jobs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.jobs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: jobs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.jobs_id_seq OWNED BY public.jobs.id;
 
 
 --
@@ -211,11 +267,12 @@ CREATE TABLE public.spots (
     file_size bigint DEFAULT '0'::bigint NOT NULL,
     nzb_segments jsonb DEFAULT '[]'::jsonb NOT NULL,
     spot_posted_at timestamp(0) without time zone NOT NULL,
-    xml_signature character varying(255),
+    xml_signature text,
     is_verified boolean DEFAULT false NOT NULL,
     created_at timestamp(0) without time zone,
     updated_at timestamp(0) without time zone,
-    image_segments jsonb DEFAULT '[]'::jsonb NOT NULL
+    image_segments jsonb DEFAULT '[]'::jsonb NOT NULL,
+    external_identifiers jsonb
 );
 
 
@@ -375,6 +432,13 @@ ALTER TABLE ONLY public.failed_jobs ALTER COLUMN id SET DEFAULT nextval('public.
 
 
 --
+-- Name: jobs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.jobs ALTER COLUMN id SET DEFAULT nextval('public.jobs_id_seq'::regclass);
+
+
+--
 -- Name: migrations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -417,6 +481,22 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 
 --
+-- Name: cache_locks cache_locks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cache_locks
+    ADD CONSTRAINT cache_locks_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: cache cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cache
+    ADD CONSTRAINT cache_pkey PRIMARY KEY (key);
+
+
+--
 -- Name: categories categories_code_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -446,6 +526,14 @@ ALTER TABLE ONLY public.failed_jobs
 
 ALTER TABLE ONLY public.failed_jobs
     ADD CONSTRAINT failed_jobs_uuid_unique UNIQUE (uuid);
+
+
+--
+-- Name: jobs jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.jobs
+    ADD CONSTRAINT jobs_pkey PRIMARY KEY (id);
 
 
 --
@@ -577,10 +665,31 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: cache_expiration_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cache_expiration_index ON public.cache USING btree (expiration);
+
+
+--
+-- Name: cache_locks_expiration_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cache_locks_expiration_index ON public.cache_locks USING btree (expiration);
+
+
+--
 -- Name: categories_parent_code_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX categories_parent_code_index ON public.categories USING btree (parent_code);
+
+
+--
+-- Name: jobs_queue_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX jobs_queue_index ON public.jobs USING btree (queue);
 
 
 --
@@ -619,6 +728,13 @@ CREATE INDEX spots_category_code_index ON public.spots USING btree (category_cod
 
 
 --
+-- Name: spots_external_identifiers_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX spots_external_identifiers_index ON public.spots USING gin (external_identifiers jsonb_path_ops);
+
+
+--
 -- Name: spots_fts_description_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -637,6 +753,13 @@ CREATE INDEX spots_fts_title_description_index ON public.spots USING gin (to_tsv
 --
 
 CREATE INDEX spots_fts_title_simple_index ON public.spots USING gin (to_tsvector('simple'::regconfig, (title)::text));
+
+
+--
+-- Name: spots_identifiers_pending_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX spots_identifiers_pending_index ON public.spots USING btree (id) WHERE (external_identifiers IS NULL);
 
 
 --
@@ -695,16 +818,16 @@ ALTER TABLE ONLY public.user_filters
 -- PostgreSQL database dump complete
 --
 
-\unrestrict BS5MgkzoBivdpAqnbRBsdLCkZzJuRU0SvWjihcyJ83Sdk6cbafDunrxXkP5vXLA
+\unrestrict X4pWDSovyOGFoMcGEw0cDQgwHxE6eFHcmoYuh1yRgpjzpVVZccQ3BVJ21bgfKIe
 
 --
 -- PostgreSQL database dump
 --
 
-\restrict ieg0e4uvgiNzsGKU06bYRyp0nuqPW9InTTnRf5KGEF2LywYP7kttB1HYYUe55hv
+\restrict 8D6ZkQQ2VDwppcdyqZiyu70Neol9iN6WXlPfcTs9B3NiHsdZnqHZyJsfT0VROuF
 
--- Dumped from database version 18.4 (Debian 18.4-1.pgdg13+1)
--- Dumped by pg_dump version 18.4 (Debian 18.4-1.pgdg13+1)
+-- Dumped from database version 18.7 (Debian 18.7-1.pgdg13+5)
+-- Dumped by pg_dump version 18.7 (Debian 18.7-1.pgdg13+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -747,6 +870,9 @@ COPY public.migrations (id, migration, batch) FROM stdin;
 24	2026_07_12_105901_rename_database_indexes_to_laravel_convention	5
 25	2026_07_12_111529_add_spots_read_until_to_users_table	6
 26	2026_07_12_111829_reorder_users_table_timestamp_columns	7
+27	2026_10_12_172631_add_external_identifiers_to_spots_table	8
+28	2026_10_12_172633_restore_missing_cache_and_queue_tables	8
+29	2026_10_13_134016_widen_spot_metadata_columns	8
 \.
 
 
@@ -754,12 +880,12 @@ COPY public.migrations (id, migration, batch) FROM stdin;
 -- Name: migrations_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
 --
 
-SELECT pg_catalog.setval('public.migrations_id_seq', 26, true);
+SELECT pg_catalog.setval('public.migrations_id_seq', 29, true);
 
 
 --
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ieg0e4uvgiNzsGKU06bYRyp0nuqPW9InTTnRf5KGEF2LywYP7kttB1HYYUe55hv
+\unrestrict 8D6ZkQQ2VDwppcdyqZiyu70Neol9iN6WXlPfcTs9B3NiHsdZnqHZyJsfT0VROuF
 
