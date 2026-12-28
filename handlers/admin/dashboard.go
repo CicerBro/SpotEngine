@@ -16,7 +16,7 @@ type Dashboard struct {
 	Enrichment     []EnrichmentCount  `json:"enrichment"`
 	Reasons        []ReasonCount      `json:"reasons"`
 	RecentRuns     []Run              `json:"recent_runs"`
-	FailedMail     int                `json:"failed_mail"`
+	FailedJobs     int                `json:"failed_jobs"`
 	DownloadErrors int64              `json:"download_errors"`
 }
 
@@ -65,13 +65,13 @@ func operations(ctx context.Context) (Dashboard, error) {
 	if err != nil {
 		return Dashboard{}, fmt.Errorf("load provider checkpoints: %w", err)
 	}
-	states, err := db.Select[EnrichmentCount](ctx, `SELECT enrichment_state AS state, count(*) AS count FROM spots GROUP BY enrichment_state`)
+	states, err := db.Select[EnrichmentCount](ctx, enrichmentCountSQL)
 	if err != nil {
 		return Dashboard{}, fmt.Errorf("count enrichment states: %w", err)
 	}
 	reasons, err := db.Select[ReasonCount](ctx, `
 		SELECT kind, reason, sum(value::bigint)::bigint AS count
-		FROM retrieval_runs
+		FROM (SELECT * FROM retrieval_runs WHERE rejected > 0 OR deleted > 0) AS runs
 		CROSS JOIN LATERAL (VALUES ('rejected', rejection_reasons), ('deleted', deletion_reasons)) AS counts(kind, reasons)
 		CROSS JOIN LATERAL jsonb_each_text(counts.reasons) AS breakdown(reason, value)
 		GROUP BY kind, reason ORDER BY kind, reason`)
@@ -86,9 +86,9 @@ func operations(ctx context.Context) (Dashboard, error) {
 	if err != nil {
 		return Dashboard{}, fmt.Errorf("load recent retrieval runs: %w", err)
 	}
-	failedMail, err := failedMailCount(ctx)
+	failedJobs, err := failedJobCount(ctx)
 	if err != nil {
-		return Dashboard{}, fmt.Errorf("count failed mail jobs: %w", err)
+		return Dashboard{}, fmt.Errorf("count failed jobs: %w", err)
 	}
 	today := date.Now(ctx).UTC()
 	const day = "2006-01-02"
@@ -100,11 +100,11 @@ func operations(ctx context.Context) (Dashboard, error) {
 	}
 	return Dashboard{
 		Users: users, Providers: providers, Enrichment: states, Reasons: reasons, RecentRuns: runs,
-		FailedMail: failedMail, DownloadErrors: downloadErrors,
+		FailedJobs: failedJobs, DownloadErrors: downloadErrors,
 	}, nil
 }
 
-func failedMailCount(ctx context.Context) (int, error) {
+func failedJobCount(ctx context.Context) (int, error) {
 	failed := config.From(ctx).Queue.Failed
 	if failed.Discard {
 		return 0, nil
@@ -112,10 +112,23 @@ func failedMailCount(ctx context.Context) (int, error) {
 	if failed.Connection != "" {
 		ctx = db.Connection(ctx, failed.Connection)
 	}
-	return db.Table(failed.Table).
-		WhereRaw(`(CASE WHEN payload IS JSON OBJECT THEN payload::jsonb ->> 'job' END) = ?`, "laravel.mail.deliver").
-		Count(ctx)
+	return db.Table(failed.Table).Count(ctx)
 }
+
+// Each unfinished state has a small partial index. The rest is enriched.
+const enrichmentCountSQL = `
+	WITH unfinished AS MATERIALIZED (
+	    SELECT 'pending' AS state, count(*) AS count FROM spots WHERE enrichment_state = 'pending'
+	    UNION ALL
+	    SELECT 'retryable', count(*) FROM spots WHERE enrichment_state = 'retryable'
+	    UNION ALL
+	    SELECT 'failed', count(*) FROM spots WHERE enrichment_state = 'failed'
+	), counts AS (
+	    SELECT state, count FROM unfinished
+	    UNION ALL
+	    SELECT 'enriched', (SELECT count(*) FROM spots) - (SELECT sum(count) FROM unfinished)::bigint
+	)
+	SELECT state, count FROM counts WHERE count > 0`
 
 const providerProgressSQL = `
 	WITH providers AS (

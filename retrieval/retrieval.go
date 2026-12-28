@@ -14,6 +14,7 @@ import (
 	"app/nntp"
 	"app/spotnet"
 	"app/spots"
+	"app/support/cooldown"
 	"app/support/settings"
 	"app/support/usenet"
 )
@@ -43,6 +44,7 @@ type Service struct {
 	providers *usenet.Manager
 	config    Config
 	inFlight  map[string]*enrichmentCall
+	failed    *cooldown.Set
 	mu        sync.Mutex
 }
 
@@ -72,7 +74,10 @@ func (config Config) WithDefaults() Config {
 }
 
 func New(manager *usenet.Manager, config Config) *Service {
-	return &Service{providers: manager, config: config.WithDefaults(), inFlight: make(map[string]*enrichmentCall)}
+	return &Service{
+		providers: manager, config: config.WithDefaults(),
+		inFlight: make(map[string]*enrichmentCall), failed: cooldown.New(time.Minute),
+	}
 }
 
 type Summary struct {

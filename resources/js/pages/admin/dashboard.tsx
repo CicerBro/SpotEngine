@@ -38,7 +38,7 @@ interface DashboardProps {
         enrichment: EnrichmentCount[];
         reasons: ReasonCount[];
         recent_runs: Run[];
-        failed_mail: number;
+        failed_jobs: number;
         download_errors: number;
     };
 }
@@ -50,6 +50,7 @@ const reasons: Record<string, string> = {
     missing_xml: 'Missing XML',
     malformed_xml: 'Malformed XML',
     unusable_nzb: 'Unusable NZB references',
+    oversized_metadata: 'Oversized metadata',
     banned_poster: 'Banned poster',
     authorized_moderation: 'Authorized moderation',
 };
@@ -180,10 +181,10 @@ export default function Dashboard({ dashboard }: DashboardProps) {
                 </button>
             }
         >
-            {dashboard.failed_mail > 0 && (
+            {dashboard.failed_jobs > 0 && (
                 <p className="alert alert-error text-sm" role="alert">
-                    {counts.format(dashboard.failed_mail)} failed mail {dashboard.failed_mail === 1 ? 'job' : 'jobs'} in
-                    the queue.
+                    {counts.format(dashboard.failed_jobs)} background {dashboard.failed_jobs === 1 ? 'job' : 'jobs'}{' '}
+                    (email or cleanup) failed.
                 </p>
             )}
 

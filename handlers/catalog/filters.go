@@ -10,25 +10,22 @@ import (
 	"go.laravel.com/web"
 
 	"app/categories"
-	"app/search"
 )
 
 type filters struct {
-	Text          string       `json:"q"`
-	Field         search.Field `json:"search_in"`
-	CategoryCode  string       `json:"cat"`
-	Subcategories []string     `json:"subcat"`
-	Unread        bool         `json:"new"`
-	PerPage       int          `json:"per_page"`
-	Poster        string       `json:"poster"`
-	Tag           string       `json:"tag"`
+	Text          string   `json:"q"`
+	CategoryCode  string   `json:"cat"`
+	Subcategories []string `json:"subcat"`
+	Unread        bool     `json:"new"`
+	PerPage       int      `json:"per_page"`
+	Poster        string   `json:"poster"`
+	Tag           string   `json:"tag"`
 }
 
 func browseFilters(r *web.Request) (filters, error) {
-	filters := filters{Field: search.Title, PerPage: 50}
+	filters := filters{PerPage: 50}
 	err := r.QueryInto(&filters,
 		rule.Field(&filters.Text, rule.Max(512)),
-		rule.Field(&filters.Field, rule.In(search.Title, search.Description, search.Both)),
 		rule.Field(&filters.Poster, rule.Max(255)),
 		rule.Field(&filters.Tag, rule.Max(255)),
 	)
@@ -80,9 +77,6 @@ func (f filters) query() url.Values {
 	values := url.Values{}
 	if f.Text != "" {
 		values.Set("q", f.Text)
-	}
-	if f.Field != search.Title {
-		values.Set("search_in", string(f.Field))
 	}
 	if f.CategoryCode != "" {
 		values.Set("cat", f.CategoryCode)

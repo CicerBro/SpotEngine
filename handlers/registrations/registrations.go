@@ -1,7 +1,6 @@
 package registrations
 
 import (
-	"errors"
 	"net/http"
 
 	"go.laravel.com/auth"
@@ -58,16 +57,10 @@ func Store(r *web.Request) *web.Response {
 		Email:       form.Email,
 		Password:    form.Password,
 	})
-	switch {
-	case errors.Is(err, actions.ErrDuplicateUsername), errors.Is(err, actions.ErrInvalidUsername):
-		return web.Invalid("username", err.Error())
-	case errors.Is(err, actions.ErrDuplicateEmail), errors.Is(err, actions.ErrInvalidEmail):
-		return web.Invalid("email", err.Error())
-	case errors.Is(err, actions.ErrInvalidDisplayName):
-		return web.Invalid("display_name", err.Error())
-	case errors.Is(err, actions.ErrInvalidPassword):
-		return web.Invalid("password", err.Error())
-	case err != nil:
+	if field, message, ok := actions.InvalidField(err); ok {
+		return web.Invalid(field, message)
+	}
+	if err != nil {
 		return web.Fail(err)
 	}
 	if err := event.Dispatch(r, auth.Registered[models.User]{User: user}); err != nil {

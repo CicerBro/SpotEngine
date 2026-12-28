@@ -19,7 +19,7 @@ func TestNewznabRequestTranslation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.Text != "Show" || options.Field != newznab.Title || options.CategoryRoot != 5000 ||
+	if options.Text != "Show" || options.CategoryRoot != 5000 ||
 		options.Offset != 3 || options.Limit != 100 || !slices.Equal(options.Categories, []int{5030, 5040}) {
 		t.Fatalf("unexpected search options %+v", options)
 	}
@@ -37,12 +37,34 @@ func TestNewznabRequestTranslation(t *testing.T) {
 	}
 }
 
+func TestNewznabDailyShowsSearchByDate(t *testing.T) {
+	for _, tc := range []struct {
+		season, episode string
+		want            []string
+	}{
+		{"2026", "12/27", []string{"2026 12 27", "20261227", "27 12 2026"}},
+		{"2026", "1/5", []string{"2026 01 05"}},
+		{"2026", "", []string{"2026*", "S2026"}},
+	} {
+		options, err := (newznab.Parameters{Query: "Show", Season: tc.season, Episode: tc.episode}).SearchOptions(newznab.TVSearch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, variant := range tc.want {
+			if !slices.Contains(options.TextVariants, variant) {
+				t.Errorf("season %q ep %q is missing %q in %v", tc.season, tc.episode, variant, options.TextVariants)
+			}
+		}
+	}
+}
+
 func TestNewznabRejectsInvalidSearchParameters(t *testing.T) {
 	for name, params := range map[string]newznab.Parameters{
 		"cat":    {Cat: "5030,no"},
-		"field":  {Field: "unknown"},
 		"season": {Season: "-1"},
 		"ep":     {Episode: "x"},
+		"day":    {Season: "2026", Episode: "13/27"},
+		"year":   {Episode: "12/27"},
 		"tvdb":   {TVDBID: "0"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -115,6 +115,7 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 		if window.overviewOnly {
 			batch = startNext()
 		}
+		var headErr error
 		items, err := parseOverview(s.parser(ctx), current.parts, window)
 		if err != nil {
 			return fmt.Errorf("parse overview range %d-%d: %w", window.first, window.last, err)
@@ -126,13 +127,18 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 			}
 		} else {
 			items = slices.DeleteFunc(items, func(item scanItem) bool { return item.result.Reason == spots.ReasonInvalidProof })
-			current.timing.HeadRequests, err = s.prepareScanItems(ctx, run, primary, window, items)
+			current.timing.HeadRequests, headErr, err = s.prepareScanItems(ctx, run, primary, window, items)
 			if err != nil {
 				return err
 			}
 		}
 		if !window.overviewOnly {
-			batch = startNext()
+			batch = nil
+			if headErr == nil {
+				batch = startNext()
+			} else {
+				primary.Close()
+			}
 		}
 		writeStarted := date.Now(ctx)
 		stats, err := run.writeScan(ctx, items, checkpointToSave)
@@ -149,6 +155,9 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 		current.report(run, options)
 		if options.Timing != nil {
 			options.Timing(current.timing)
+		}
+		if headErr != nil {
+			return fmt.Errorf("fetch HEADs for articles %d-%d: %w", window.first, window.last, headErr)
 		}
 	}
 	return nil
@@ -279,7 +288,9 @@ func (b *scanBatch) report(run *commandRun, options RetrieveOptions) {
 	}
 }
 
-func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary *usenet.Batch, window scanRange, items []scanItem) (int, error) {
+// prepareScanItems leaves spots pending when a provider fails to settle their
+// HEADs. The caller can commit those rows before reporting headErr.
+func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary *usenet.Batch, window scanRange, items []scanItem) (count int, headErr, err error) {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		if item.moderation == nil {
@@ -288,7 +299,7 @@ func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary
 	}
 	existing, err := spots.GetByMessageIDs(ctx, run.conn, ids)
 	if err != nil {
-		return 0, fmt.Errorf("read existing overview rows: %w", err)
+		return 0, nil, fmt.Errorf("read existing overview rows: %w", err)
 	}
 	var indices []int
 	var requests []nntp.HeadRequest
@@ -310,22 +321,23 @@ func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary
 		}
 	}
 	if len(requests) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
-	results, err := fetchHeads(ctx, primary, requests, headOptions{depth: primary.PipelineDepth()})
+	outcomes, headErr := fetchHeads(ctx, primary, requests, headOptions{depth: primary.PipelineDepth()})
+	if outcomes == nil {
+		return 0, nil, headErr
+	}
+	headErr = cmp.Or(headErr, s.checkMissing(ctx, primary, outcomes, nil))
 	primary.Close()
+	headErr = cmp.Or(headErr, s.resolveMissing(ctx, usenet.Retrieve, requests, outcomes, nil))
+	results, err := s.parseHeads(ctx, requests, outcomes)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	if err := s.resolveMissing(ctx, usenet.Retrieve, requests, results, nil); err != nil {
-		return 0, err
-	}
-	if err := s.parseHeads(ctx, requests, results, func(index int, result spots.Result) {
+	for index, result := range results {
 		items[indices[index]].result = result
-	}); err != nil {
-		return 0, err
 	}
-	return len(requests), nil
+	return len(requests), headErr, nil
 }
 
 func (options RetrieveOptions) manualBackfill() bool {
@@ -441,7 +453,7 @@ func readOverview(ctx context.Context, batch *usenet.Batch, first, last int64, w
 			return nil, err
 		}
 		acquire = batch.AcquireFresh
-		lines, err := lease.Conn.XOverPart(ctx, first, last, workers)
+		lines, err := lease.Conn.XOver(ctx, first, last, workers)
 		if err == nil {
 			lease.Release()
 			return lines, nil

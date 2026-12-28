@@ -65,7 +65,7 @@ func Store(r *web.Request) *web.Response {
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, actions.ErrRecoveryActorNotAdmin):
+		case errors.Is(err, actions.ErrActorNotAdmin):
 			return web.Abort(http.StatusForbidden)
 		case errors.Is(err, actions.ErrInactiveAccount), errors.Is(err, actions.ErrPasswordSetupRequired):
 			return web.Abort(http.StatusNotFound)

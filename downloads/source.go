@@ -85,7 +85,11 @@ func (s *batchSource) fetchFrom(ctx context.Context, provider string, ids []stri
 	if err != nil {
 		return payload{}, err
 	}
-	segments, err := collectSegments(ctx, batch, ids, limit)
+	segments, err := collectSegments(ctx, batch.Acquire, ids, limit)
+	if errors.Is(err, nntp.ErrClosed) && ctx.Err() == nil {
+		// The provider may have closed a connection while it was idle in the pool.
+		segments, err = collectSegments(ctx, batch.AcquireFresh, ids, limit)
+	}
 	if err != nil {
 		return payload{}, err
 	}
@@ -107,8 +111,8 @@ func (s *batchSource) decodeImage(ctx context.Context, segments [][]byte) (paylo
 	return payload{data: image.Data, contentType: image.ContentType}, err
 }
 
-func collectSegments(ctx context.Context, batch *usenet.Batch, ids []string, remaining int64) ([][]byte, error) {
-	lease, err := batch.Acquire(ctx)
+func collectSegments(ctx context.Context, acquire func(context.Context) (*usenet.Lease, error), ids []string, remaining int64) (_ [][]byte, err error) {
+	lease, err := acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -125,14 +129,13 @@ func collectSegments(ctx context.Context, batch *usenet.Batch, ids []string, rem
 	for i, id := range ids {
 		if i > 0 {
 			if remaining < 2 {
-				err = errSize
-				return nil, err
+				return nil, errSize
 			}
 			remaining -= 2
 		}
 		var segment bytes.Buffer
 		first := true
-		err = lease.Conn.BodyEach(ctx, id, func(line []byte) error {
+		err := lease.Conn.BodyEach(ctx, id, func(line []byte) error {
 			lines++
 			size := int64(len(line))
 			if !first {

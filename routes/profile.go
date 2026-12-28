@@ -12,7 +12,6 @@ import (
 	"app/handlers/passwordlinks"
 	"app/handlers/passwordreset"
 	"app/handlers/profile"
-	"app/handlers/profileemail"
 	"app/handlers/profilekey"
 	"app/handlers/profilepassword"
 	"app/support/identity"
@@ -33,7 +32,6 @@ func Profile(route *routing.Router, _ *config.Config) {
 		route.Get("/profile", profile.Edit).Name("profile")
 		route.Patch("/profile", profile.Update).Name("profile.update")
 		route.Middleware(auth.RequirePassword{}).Group(func(route *routing.Router) {
-			route.Patch("/profile/email", profileemail.Update).Name("profile.email.update")
 			route.Patch("/profile/password", profilepassword.Update).Name("profile.password.update")
 		})
 

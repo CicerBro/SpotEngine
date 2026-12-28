@@ -126,6 +126,21 @@ func charsetReader(charset string, r io.Reader) (io.Reader, error) {
 	return characterSet.NewDecoder().Reader(r), nil
 }
 
+// XMLCharsetReader decodes the encoding that an XML declaration names. After a
+// UTF-16 byte order mark the input is already UTF-8.
+func XMLCharsetReader(utf16BOM bool) func(string, io.Reader) (io.Reader, error) {
+	if !utf16BOM {
+		return charsetReader
+	}
+	return func(label string, input io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "utf-16", "utf-16be", "utf-16le":
+			return input, nil
+		}
+		return nil, errors.New("XML character encoding conflicts with UTF-16 BOM")
+	}
+}
+
 // X-XML can itself contain text that looks like encoded words. Only words
 // framing the header value indicate transport encoding.
 func decodeWireField(value string) string {

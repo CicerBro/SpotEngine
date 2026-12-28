@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"app/spotnet"
 )
@@ -24,17 +25,8 @@ const (
 	MaxLimit     = 100
 )
 
-type Field string
-
-const (
-	Title       Field = "title"
-	Description Field = "description"
-	Both        Field = "both"
-)
-
 type Parameters struct {
 	Query  string `json:"q"`
-	Field  string `json:"field"`
 	Cat    string `json:"cat"`
 	ID     string `json:"id"`
 	Limit  *int   `json:"limit"`
@@ -53,7 +45,6 @@ type Parameters struct {
 
 type SearchOptions struct {
 	Text             string
-	Field            Field
 	AdditionalText   []string
 	TextVariants     []string
 	CategoryRoot     int
@@ -66,21 +57,9 @@ type SearchOptions struct {
 func (p Parameters) SearchOptions(action Action) (SearchOptions, error) {
 	options := SearchOptions{
 		Text:   strings.TrimSpace(p.Query),
-		Field:  Field(strings.TrimSpace(p.Field)),
 		Offset: max(0, p.Offset),
 		Limit:  DefaultLimit,
 	}
-	switch options.Field {
-	case "":
-		options.Field = Both
-		if action == Movie || action == TVSearch {
-			options.Field = Title
-		}
-	case Title, Description, Both:
-	default:
-		return SearchOptions{}, fmt.Errorf("Invalid field parameter")
-	}
-
 	if p.Limit != nil {
 		options.Limit = min(MaxLimit, max(1, *p.Limit))
 	}
@@ -161,7 +140,23 @@ func (i identifierInput) normalized() ([]string, error) {
 	return group, nil
 }
 
+// Sonarr searches daily shows by year and "month/day" instead of episode number.
+func dailyVariants(yearInput, dayInput string) ([]string, error) {
+	aired, err := time.Parse("2006/1/2", strings.TrimSpace(yearInput)+"/"+strings.TrimSpace(dayInput))
+	if err != nil {
+		return nil, fmt.Errorf("Invalid ep parameter")
+	}
+	var variants []string
+	for _, layout := range []string{"2006 01 02", "20060102", "02 01 2006"} {
+		variants = append(variants, aired.Format(layout))
+	}
+	return variants, nil
+}
+
 func tvVariants(seasonInput, episodeInput string) ([]string, error) {
+	if strings.Contains(episodeInput, "/") {
+		return dailyVariants(seasonInput, episodeInput)
+	}
 	season, err := tvNumber("season", seasonInput)
 	if err != nil {
 		return nil, err
@@ -187,6 +182,9 @@ func tvVariants(seasonInput, episodeInput string) ([]string, error) {
 		variants = []string{
 			fmt.Sprintf("S%02d", *season), fmt.Sprintf("S%d", *season),
 			fmt.Sprintf("S%02dE*", *season), fmt.Sprintf("S%dE*", *season),
+		}
+		if *season >= 1900 {
+			variants = append(variants, fmt.Sprintf("%d*", *season))
 		}
 	default:
 		variants = []string{fmt.Sprintf("E%02d", *episode), fmt.Sprintf("E%d", *episode)}

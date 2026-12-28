@@ -1,17 +1,22 @@
 package spotnet
 
 import (
+	"app/support/weburl"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"strings"
 
 	"golang.org/x/text/encoding/unicode"
 )
 
-const maxXMLDepth = 64
+const (
+	maxXMLDepth = 64
+
+	// The detail page shows no more.
+	maxDescriptionRunes = 100_000
+)
 
 type postingXML struct {
 	Title       *string
@@ -51,7 +56,7 @@ func (p Parser) parsePosting(payload string, headers map[string]string) (Spot, e
 	if posting.Title == nil {
 		return Spot{}, fmt.Errorf("%w: missing Title", ErrMalformedXML)
 	}
-	nzb := usableSegments(posting.NZB.Segments)
+	nzb := UsableSegments(posting.NZB.Segments)
 	if len(nzb) == 0 {
 		return Spot{}, ErrUnusableNZB
 	}
@@ -73,25 +78,27 @@ func (p Parser) parsePosting(payload string, headers map[string]string) (Spot, e
 		date = postingDate(headers["date"], now)
 	}
 	title := shorten(*posting.Title, 500)
+	description := shorten(posting.Description, maxDescriptionRunes)
 	tag := shorten(posting.Tag, 255)
-	website := safeWebsite(posting.Website)
+	website := shorten(weburl.Clean(posting.Website), 255)
 	return Spot{
 		Poster:        shorten(poster, 255),
 		Title:         title,
-		Description:   posting.Description,
+		Description:   description,
 		Tag:           tag,
 		Website:       website,
 		CategoryCode:  category,
 		Subcategories: normalizeSubcategories(category, posting.Category.Subs),
 		FileSize:      nonnegativeInt(posting.Size),
 		PostedAt:      date,
-		ImageSegments: usableSegments(posting.Image.Segments),
+		ImageSegments: UsableSegments(posting.Image.Segments),
 		NZBSegments:   nzb,
-		Identifiers:   ExtractIdentifiers(title, posting.Description, tag, website),
+		Identifiers:   ExtractIdentifiers(title, description, tag, website),
 	}, nil
 }
 
-func usableSegments(raw []string) []string {
+// UsableSegments drops references that are not valid message IDs.
+func UsableSegments(raw []string) []string {
 	var segments []string
 	for _, value := range raw {
 		if segment, err := NormalizeMessageID(value); err == nil {
@@ -99,18 +106,6 @@ func usableSegments(raw []string) []string {
 		}
 	}
 	return segments
-}
-
-func safeWebsite(value string) string {
-	value = strings.TrimSpace(value)
-	if strings.ContainsRune(value, '\\') || strings.IndexFunc(value, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
-		return ""
-	}
-	website, err := url.Parse(value)
-	if err != nil || website.Hostname() == "" || (website.Scheme != "http" && website.Scheme != "https") {
-		return ""
-	}
-	return shorten(value, 255)
 }
 
 func readXMLDocument(value string, dst any, maxSegments int) error {
@@ -125,17 +120,7 @@ func readXMLDocument(value string, dst any, maxSegments int) error {
 		utf16BOM = true
 	}
 	decoder := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(value, "\uFEFF")))
-	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		if utf16BOM {
-			switch strings.ToLower(label) {
-			case "utf-16", "utf-16be", "utf-16le":
-				return input, nil
-			default:
-				return nil, errors.New("XML character encoding conflicts with UTF-16 BOM")
-			}
-		}
-		return charsetReader(label, input)
-	}
+	decoder.CharsetReader = XMLCharsetReader(utf16BOM)
 
 	bounded := xml.NewTokenDecoder(&xmlTokens{source: decoder, remainingSegments: maxSegments})
 	seenRoot := false

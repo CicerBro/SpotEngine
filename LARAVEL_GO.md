@@ -19,7 +19,7 @@ SpotEngine PHP has no production data. Replace its schema, routes, commands, con
 | [Development](#scope) | Build on `laravel-go` and keep PHP on `master` in a second worktree. | Both applications can use the repository root while PHP remains available for comparison. |
 | [Framework](#runtime-and-package-boundaries) | Pin a tested Laravel Go revision with Argon2id, including a development commit if needed. Keep protocol packages independent of Laravel. | Framework upgrades can be tested separately from Spotnet parsing and NNTP behavior. |
 | [Web UI](#inertia-and-react) | Use Inertia, React and TypeScript with server-side authorization. | The browser can share application operations with Newznab without a separate frontend API. |
-| [Data and search](#postgresql-and-search) | Start with empty PostgreSQL 19 tables. Use PostgreSQL for search, sessions, cache, locks and the mail queue. Compile categories into Go. | Listings and counts see committed changes immediately. Deployment needs one data service. |
+| [Data and search](#postgresql-and-search) | Start with empty PostgreSQL 19 tables. Use PostgreSQL for search, sessions, cache, locks and the job queue. Compile categories into Go. | Listings and counts see committed changes immediately. Deployment needs one data service. |
 | [Existing users](#existing-users) | Copy active human accounts and exact API keys once. Assign new IDs, promote the operator explicitly and rebuild the catalog from Usenet. | Existing clients keep their credentials. SpotEngine owns its schema and administrator roles. |
 | [Accounts](#accounts-and-access) | Use framework sessions, policies, Argon2id, optional 2FA and queued Mailtrap reset links. | Imported users can choose their first password without bringing over old hashes. |
 | [Newznab](#newznab-client-contract) | Support seven canonical actions. Every active user has all categories. Issue 40-character keys for new accounts and rotations. | Clients follow fresh links and authenticate independently of browser sessions. |
@@ -27,19 +27,19 @@ SpotEngine PHP has no production data. Replace its schema, routes, commands, con
 | [Retrieval](#nntp-retrieval-and-files) | Reserve HTTP capacity and divide the remaining connections dynamically among active commands. Retrieve every 15 minutes and enrich every 5 minutes. | A backfill leaves room for interactive requests. Brief overlap during rebalancing lets jobs finish work already in progress. |
 | [Spot removal](#permanent-moderation) | Permanently delete [invalid spots](#invalid-spots) and targets of authorized moderation commands. Retry temporary failures. | A retained moderation decision prevents a later scan from recreating the deleted spot. |
 | [NZB storage](#compressed-nzb-cache) | Store one gzip copy. Pass it through when accepted and stream plain XML otherwise. | Cache hits avoid recompression while clients can still request an ordinary NZB. |
-| [Deployment](#graceful-binary-updates) | Run one HTTP instance behind nginx and restart it on the same port. Use the same binary for cron and mail workers. | Brief HTTP interruptions are acceptable. Retrieval and queued jobs must survive updates. |
+| [Deployment](#graceful-binary-updates) | Run one HTTP instance behind nginx and restart it on the same port. Use the same binary for cron and queue workers. | Brief HTTP interruptions are acceptable. Retrieval and queued jobs must survive updates. |
 
 ## Runtime and package boundaries
 
 Start from the [Laravel Go application skeleton](https://laravel.com/go/docs/installation) in the root of the Go branch. Pin the framework and frontend dependencies. Review framework upgrades separately while the Go APIs evolve.
 
-Build one application binary with prebuilt frontend assets. Use the same image for three roles. PostgreSQL 19 handles persistence, search, sessions, shared cache, locks and the mail queue. The production stack needs no PHP, Node.js, Valkey or Manticore service.
+Build one application binary with prebuilt frontend assets. Use the same image for three roles. PostgreSQL 19 handles persistence, search, sessions, shared cache, locks and the job queue. The production stack needs no PHP, Node.js, Valkey or Manticore service.
 
 | Role | Invocation | Responsibility |
 | --- | --- | --- |
 | HTTP | `./app` | Serve Inertia pages, Newznab and media from the Go HTTP server. |
 | Scheduler | `./app schedule:run` every minute | Use [Laravel scheduling](https://laravel.com/go/docs/scheduling) for the jobs below. Manual and scheduled invocations share locks and NNTP connection limits. |
-| Mail | Supervised `./app queue:work` | Deliver password reset mail to Mailtrap via the [database queue](https://laravel.com/go/docs/queues), independently of retrieval. |
+| Queue | Supervised `./app queue:work --concurrency=2` | Deliver password reset mail to Mailtrap and run cleanups started by an administrator via the [database queue](https://laravel.com/go/docs/queues), independently of retrieval. The second slot keeps a long cleanup from delaying mail. |
 
 | Scheduled work | Frequency | Scope |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ Run the PHP commands with `php artisan` in the reference worktree. The Go column
 
 Use [Laravel Go authentication](https://laravel.com/go/docs/authentication) with the session guard, CSRF protection, password hashing, remember-me cookies and logout. Customize the user provider for case-insensitive username or email login. Normalize both fields before uniqueness checks. Limit login attempts by normalized identity and IP.
 
-Keep registration closed by default on both GET and POST. On a fresh installation without Spotweb users, create the first administrator with `spot:admin:create`. For an existing installation, [import first and promote the operator's account](#existing-users). Use [policies](https://laravel.com/go/docs/authorization) for the dashboard, user search, user creation and deletion, spot cleanup and account changes. Search accounts by username or email only. Administrators cannot delete themselves. React receives only the abilities it needs to render controls.
+Keep registration closed by default on both GET and POST. On a fresh installation without Spotweb users, create the first administrator with `spot:admin:create`. For an existing installation, [import first and promote the operator's account](#existing-users). Use [policies](https://laravel.com/go/docs/authorization) for the dashboard, user search, user creation and deletion, spot cleanup and account changes. Search accounts by username or email only. Administrators cannot delete themselves. Deleting another administrator requires a password confirmed within the last 15 minutes and leaves an audit record. React receives only the abilities it needs to render controls.
 
 Require [recent password confirmation](https://laravel.com/go/docs/authentication) through `auth.RequirePassword` before changing an email address or password, revealing or rotating an API key, or managing 2FA. Enforce it on the server for the action itself. First password setup and forgotten-password resets use the separate email flow.
 
@@ -200,7 +200,7 @@ Use [PostgreSQL 19](https://www.postgresql.org/support/versioning/) in developme
 | `account_security_events` | Record assisted 2FA resets, including operator actions from the CLI. Keep audit history independent of active sessions. |
 | `retrieval_runs` | Record command, provider, newsgroup, start and finish times, outcome, lag and committed counts of added, enriched, rejected and deleted spots. Break down rejections and deletions by reason. |
 | `spot_bans` | Distinguish list kind and match type. Preserve the poster-key allowlist override. |
-| `spots` | Internal `bigint` primary key, unique `public_id` and unique NNTP `message_id`, posting time, metadata, subcategories, external identifiers, segment references and verification result. Index `(spot_posted_at, id)`, JSONB facets and identifiers, plus title, description and combined full-text expressions. |
+| `spots` | Internal `bigint` primary key, unique `public_id` and unique NNTP `message_id`, posting time, metadata, subcategories, external identifiers, segment references and verification result. Index `(spot_posted_at, id)`, JSONB facets and identifiers, plus a full-text expression for titles. |
 | Enrichment state on `spots` | Track `pending`, `enriched`, `retryable` and `failed` separately from signature verification. Store `enrichment_version`, attempt count, `enrich_after` and completion time. Index pending rows by `(spot_posted_at, id)` and retryable rows by `(enrich_after, id)` using partial indexes. |
 | `spot_moderations` | Deduplicate verified commands by command message ID. Index the target NNTP message ID independently of the spot row. Retain signer identity, command time, backfill status and disposition for authorization, audit and replay protection. |
 | `usenet_states` | Independent forward and backfill progress per source and newsgroup. Advance only through contiguous committed work. |
@@ -221,7 +221,8 @@ Generate versioned Go data from reviewed category definitions with `go generate`
 ### Query and consistency rules
 
 - Use one `search.Criteria` type and PostgreSQL queries for cursor listings, offset searches and counts. Keep reads consistent through a shared visibility predicate. There is no external index, sync table or reconciliation command.
-- Match PostgreSQL full-text configurations to the indexed expressions. Use `simple` for titles and `english` for descriptions and ordinary combined searches. In title search, trailing `*` and `%` both request a prefix match. For combined wildcard queries, match the title prefix or the description with wildcard markers stripped, using each field's own configuration.
+- Search titles only, as Spotweb does, using the `simple` full-text configuration. Trailing `*` and `%` both request a prefix match. Quotes request a phrase, a leading minus excludes a word and `or` separates alternatives.
+- Treat `.`, `-`, `+`, `/`, `~` and `<` as spaces in both the index and the query. PostgreSQL otherwise reads `The.Daily.Show.2026.12.27` as one host name. Words joined this way in a query match in any order, because checking the order of a common phrase reads every matching title.
 - Normalize exact `provider:value` identifiers from indexed metadata on every write. Retain localized season and episode matching.
 - Group subcategories by root and letter. Match any selection within a group and every selected group. For flat arrays of subcategory codes, combine singleton groups in a single JSONB containment test and use the any-key operator for each multi-choice group. Verify [GIN index usage](https://www.postgresql.org/docs/19/datatype-json.html#JSON-INDEXING) on a full catalog.
 - Read listings and unread counts directly from PostgreSQL. Introduce caching only if measurements justify it. Any future unread cache must isolate users and watermarks and invalidate after committed ingestion, moderation and cleanup.
@@ -235,7 +236,7 @@ Use the [Laravel Go Inertia adapter](https://laravel.com/go/docs/inertia), TypeS
 | Pages | Responsibilities |
 | --- | --- |
 | Auth and security | Login, registration, forgot-password and reset forms, password confirmation, 2FA enrollment, challenge and recovery codes. |
-| Spot browser | Responsive table, category sidebar, grouped checkboxes, removable filter chips, search field choice, unread toggle, mark-all-read action, lazy image previews and light, dark or system theme. |
+| Spot browser | Responsive table, category sidebar, grouped checkboxes, removable filter chips, title search, unread toggle, mark-all-read action, lazy image previews and light, dark or system theme. |
 | Spot detail | On-demand enrichment, category and genre labels, typed BBCode rendering, image fallback, website and NZB download. |
 | Profile | Edit display name, email and password. Manage 2FA and Newznab credentials. |
 | Administration | Operations dashboard, user search and management, verified 2FA recovery, read-only moderation log and retention cleanup. |
@@ -246,7 +247,7 @@ Parse BBCode into a typed tree on the server. Render known nodes as React compon
 
 Use [cursor pagination](https://laravel.com/go/docs/pagination) ordered by posting time and ID descending. Load only listing fields, including whether an NZB is available. Use Inertia infinite scroll with a manual fallback. Reset the cursor and accumulated rows on filter changes. Restore scroll and filters when returning from a detail page.
 
-An unset read watermark means everything is unread. Marking all read advances it to the latest available posting time. Keep unread counts and styling consistent when spots arrive or are removed.
+An unset read watermark means everything is unread. Marking all read advances it to the latest posting time that has passed. Spots dated in the future become unread once their time arrives. Stop counting unread spots at 10,000. Keep unread counts and styling consistent when spots arrive or are removed.
 
 ### Newznab client contract
 
@@ -255,10 +256,10 @@ Keep the conventional `GET /api` entry point and `apikey` query parameter. Accep
 | Action | Behavior |
 | --- | --- |
 | `caps` | Public XML capabilities and supported category mappings. |
-| `search` | Text and category search. |
-| `tvsearch` | Season and episode variants plus TVDB, TVmaze and TMDB IDs. |
+| `search` | Title and category search. |
+| `tvsearch` | Season and episode variants plus TVDB, TVmaze and TMDB IDs. Sonarr requests daily shows as `season=2026&ep=12/27`, which matches the air date in titles. |
 | `movie` | Movie search with IMDb and TMDB IDs. |
-| `music` | Search audio releases by artist, album and text. Advertise only supported parameters. |
+| `music` | Search audio titles by artist, album and text. Advertise only supported parameters. |
 | `details` | Single-item RSS response. |
 | `get` | Download the NZB and record it against the authenticated user. |
 
@@ -339,7 +340,7 @@ Prune finished records daily using a 90-day cutoff on the finish time. Leave act
 | --- | --- |
 | Overview only | Keep the spot pending until HEAD supplies the full metadata. |
 | Complete HEAD with missing or malformed required XML, or no usable NZB segment references | Reject the spot. A missing optional image alone is harmless. |
-| Missing HEAD | Only NNTP 430 for a message ID or 423 for an article number establishes absence on that provider. Check the message ID on any configured fallback before rejecting a pending spot. |
+| Missing HEAD | Only NNTP 430 for a message ID or 423 for an article number establishes absence on that provider. Check the message ID on any configured fallback before rejecting a pending spot. When articles are missing, also request the 10 newest enriched spots. Unless more than half of them are present, treat the replies as an outage and keep the pending spots. |
 | Timeout, disconnect, truncated reply or provider error | Follow the [retry rules](#retrieval-lock-and-retries). Exhausted retries never establish invalidity. |
 
 Coordinate writes by message ID. Before deleting, lock and recheck the row so a stale failure cannot erase a newer successful enrichment. Commit the deletion with any batch checkpoint, then evict the spot's cached files by public ID. Recheck visibility before serving files and sweep orphaned files during pruning. Deleted spots disappear from listings and counts, and old links return the appropriate web or Newznab missing-item response.
@@ -364,7 +365,7 @@ Report rejected inserts and committed deletions separately for every run. Group 
 - Commit batch writes, moderation and the corresponding checkpoint together. On cancellation stop scheduling work, wait for in-flight writes and propagate failures. Test restart at each boundary.
 - Cache validated NZBs and images on persistent storage. Support precaching, invalid-cache recovery, placeholders and independent retention settings for files and download history.
 
-**Legacy signatures.** Use Go's standard RSA verifier for keys of at least 1,024 bits. Use OpenSSL for Spotweb's legacy header keys 3 and 4, Team ONG moderation (key 2, `SPOTNET_MODERATOR_KEYS=team-ong`) and 384-bit or 512-bit poster signatures (`SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES=true`). These defaults carry a risk of forgery. Use `none` for moderator keys or `false` for legacy poster signatures to opt out independently. Keep unsupported and failed signatures untrusted. Prioritize eligible pending moderation targets within each enrichment queue. Replay historical commands with `spot:retrieve --replay-moderation` without moving either checkpoint and resolve outstanding targets with `spot:enrich --moderation-only`.
+**Legacy signatures.** Use Go's standard RSA verifier for keys of at least 1,024 bits. Use OpenSSL for Spotweb's legacy header keys 3 and 4, Team ONG moderation (key 2, `SPOTNET_MODERATOR_KEYS=team-ong`) and 384-bit or 512-bit poster signatures (`SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES=true`). These defaults carry a risk of forgery. Use `none` for moderator keys or `false` for legacy poster signatures to opt out independently. Refuse to start when OpenSSL is unavailable and either setting still needs it. Keep unsupported and failed signatures untrusted. Prioritize eligible pending moderation targets within each enrichment queue. Replay historical commands with `spot:retrieve --replay-moderation` without moving either checkpoint and resolve outstanding targets with `spot:enrich --moderation-only`.
 
 ### File cache layout
 
@@ -440,7 +441,7 @@ In [Docker Compose](https://docs.docker.com/reference/compose-file/container-spe
 
 1. **Prepare the release.** Stage the binary and matching frontend assets together. Run migrations compatible with both releases. Keep the previous release for rollback and preserve the application key, PostgreSQL state and media volume. If preparation fails, leave the current release running.
 2. **Restart HTTP.** Atomically switch the current release pointer or select the new container image. Have the supervisor send `SIGTERM`, wait for exit and start the replacement on the same port. Use [Laravel Go's graceful shutdown](https://laravel.com/go/docs/deployment#stopping-gracefully) with `SERVER_SHUTDOWN_TIMEOUT=10` and a 20-second HTTP process stop deadline. As with [Go's `http.Server.Shutdown`](https://pkg.go.dev/net/http#Server.Shutdown), the listener closes first. Active requests get up to ten seconds to finish.
-3. **Refresh background work.** Point the single cron entry at the current release. Run [`./app queue:restart`](https://laravel.com/go/docs/deployment) so mail workers finish their jobs and exit. Have the supervisor start the new binary even after a clean exit, or replace drained containers with the new image. Keep queued payloads compatible across versions.
+3. **Refresh background work.** Point the single cron entry at the current release. Run [`./app queue:restart`](https://laravel.com/go/docs/deployment) so queue workers finish their jobs and exit. Have the supervisor start the new binary even after a clean exit, or replace drained containers with the new image. Keep queued payloads compatible across versions.
 4. **Protect retrieval progress.** Let retrieval, enrichment and precaching finish or signal them directly. On `SIGTERM` or `SIGINT` stop taking new batches, finish or roll back the current transaction, close NNTP connections and release the advisory locks. Resume from committed checkpoints and persisted enrichment state. Publish only complete cache files.
 5. **Verify or roll back.** Check the release ID, database readiness, login page, assets, worker and next scheduled run. On failure, restore the previous release and repeat the restart for all affected roles. Preserve committed data and queued jobs.
 
@@ -479,7 +480,7 @@ Each phase ends with a working demonstration and automated checks. Use synthetic
 - [ ] Create a `laravel-go` worktree. Generate the Go skeleton at its root, pin dependencies and retain the license and this plan.
 - [ ] On the Go branch only, update `AGENTS.md`, `CLAUDE.md` and `.ai/rules` for the Go toolchain and package paths. Replace PHP-specific instructions and preserve the NNTP safety, parsing, search, moderation and checkpoint rules. Keep the PHP worktree unchanged.
 - [ ] Pin a framework revision with [Argon2id](#passwords-and-email-resets). Test a hash round trip and startup rejection of a misconfigured driver.
-- [ ] Wire PostgreSQL 19, migrations, an Inertia React page, release-aware readiness checks and Docker Compose. Include the mail worker, shared cache and isolated test databases.
+- [ ] Wire PostgreSQL 19, migrations, an Inertia React page, release-aware readiness checks and Docker Compose. Include the queue worker, shared cache and isolated test databases.
 - [ ] Prove the PostgreSQL JSONB `?|` operator works with bound values through the query builder. Use seeded spots to exercise Inertia cursor pagination across equal timestamps, including a filter change.
 - [ ] Exercise the pinned framework with a sessionless Newznab route. Check that invalid keys and throttling return XML. Follow a reset link for a synthetic user with a null password and verify their API key works before and after setup.
 - [ ] Run `go vet ./...`, `go test -race ./...`, the [package dependency check](#runtime-and-package-boundaries), frontend checks and a production asset build in CI.
@@ -530,7 +531,7 @@ Each phase ends with a working demonstration and automated checks. Use synthetic
 ### Phase 5. Search, browsing and downloads
 
 - [ ] Implement PostgreSQL search, cursor ordering, grouped filters and read state. Inspect query plans on a fully scanned catalog. Test equal timestamps and two users with distinct read watermarks.
-- [ ] Add PostgreSQL regression fixtures for literal titles, English stemming in descriptions and combined search, equivalent `candy*` and `candy%` title prefixes, and combined wildcard matches in either field. Check the same results through browsing and Newznab in phase 6.
+- [ ] Add PostgreSQL regression fixtures for literal titles, dotted and hyphenated titles, phrases, exclusions and equivalent `candy*` and `candy%` prefixes. Confirm that words found only in a description do not match. Check the same results through browsing and Newznab in phase 6.
 - [ ] Build the browser, detail page and shared layouts. Test scroll restoration, theme switching, safe BBCode rendering, image previews, missing content and on-demand enrichment.
 - [ ] Deliver image and NZB assembly, alternate provider support, download history, `spot:precache` and `spot:prune-cache`. Test compressed-only storage, byte-for-byte gzip passthrough, plain XML, `gzip;q=0`, corruption, size limits and concurrent misses.
 - [ ] Start a second `spot:precache` during an active run. Verify it exits before opening a socket and leaves retrieval and enrichment running. Kill the first precache process and confirm the next invocation can acquire its lock.

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
@@ -108,22 +109,10 @@ func Store(r *web.Request) *web.Response {
 	if _, err := actions.CreateUser(r, actions.NewUser{
 		Username: form.Username, DisplayName: form.DisplayName, Email: form.Email, Password: form.Password, Admin: form.Admin,
 	}); err != nil {
-		switch {
-		case errors.Is(err, actions.ErrDuplicateUsername):
-			return web.Invalid("username", "This username is already in use.")
-		case errors.Is(err, actions.ErrDuplicateEmail):
-			return web.Invalid("email", "This email is already in use.")
-		case errors.Is(err, actions.ErrInvalidUsername):
-			return web.Invalid("username", err.Error())
-		case errors.Is(err, actions.ErrInvalidDisplayName):
-			return web.Invalid("display_name", err.Error())
-		case errors.Is(err, actions.ErrInvalidEmail):
-			return web.Invalid("email", err.Error())
-		case errors.Is(err, actions.ErrInvalidPassword):
-			return web.Invalid("password", err.Error())
-		default:
-			return web.Fail(err)
+		if field, message, ok := actions.InvalidField(err); ok {
+			return web.Invalid(field, message)
 		}
+		return web.Fail(err)
 	}
 	inertia.Flash(r, "admin_notice", "User created.")
 	return web.RedirectRoute("admin.users")
@@ -137,7 +126,22 @@ func Destroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.AdminDeleteUser(id)); err != nil {
 		return web.Fail(err)
 	}
-	if err := actions.DeleteUser(r, id); err != nil {
+	deletion := actions.UserDeletion{TargetID: id, ActorID: models.CurrentUser(r).ID}
+	err = actions.DeleteUser(r, deletion)
+	if errors.Is(err, actions.ErrAdminDeletionUnconfirmed) {
+		deletion.AllowAdmin = true
+		return auth.RequirePassword{Within: 15 * time.Minute}.Handle(r, func(r *web.Request) *web.Response {
+			return deleted(r, actions.DeleteUser(r, deletion))
+		})
+	}
+	return deleted(r, err)
+}
+
+func deleted(r *web.Request, err error) *web.Response {
+	if errors.Is(err, actions.ErrActorNotAdmin) {
+		return web.Abort(http.StatusForbidden)
+	}
+	if err != nil {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "admin_notice", "User deleted.")

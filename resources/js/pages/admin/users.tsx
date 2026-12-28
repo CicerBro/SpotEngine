@@ -406,7 +406,11 @@ export default function Users({ users, search, previous, next }: UsersProps) {
             <ConfirmDialog
                 open={pendingDelete !== null}
                 title={pendingDelete ? `Delete account ${pendingDelete.username}?` : 'Delete account?'}
-                description="This permanently removes the account and its browser sessions."
+                description={
+                    pendingDelete?.admin
+                        ? 'This is an administrator. If you haven’t confirmed your password recently, you’ll be asked for it and then need to delete the account again. The deletion is recorded.'
+                        : 'This permanently removes the account and its browser sessions.'
+                }
                 confirmLabel="Delete account"
                 onConfirm={confirmDelete}
                 onCancel={() => setPendingDelete(null)}

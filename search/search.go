@@ -11,17 +11,8 @@ import (
 	"go.laravel.com/pagination"
 )
 
-type Field string
-
-const (
-	Title       Field = "title"
-	Description Field = "description"
-	Both        Field = "both"
-)
-
 type Criteria struct {
 	Text              string
-	Field             Field
 	AdditionalText    []string
 	TextVariants      []string
 	CategoryCode      string
@@ -32,8 +23,18 @@ type Criteria struct {
 	IdentifierGroups  [][]string
 	Poster            string
 	Tag               string
-	UnreadOnly        bool
-	Watermark         *time.Time
+	Unread            *Unread
+}
+
+// Unread selects spots posted after the user's watermark. A spot dated in the
+// future only becomes unread once its posting time has passed.
+type Unread struct {
+	After *time.Time
+	Now   time.Time
+}
+
+func (u Unread) Includes(posted time.Time) bool {
+	return !posted.After(u.Now) && (u.After == nil || posted.After(*u.After))
 }
 
 type Item struct {
@@ -47,10 +48,6 @@ type Item struct {
 	Subcategories []string
 	Identifiers   []string
 	HasNZB        bool
-}
-
-func (item Item) IsUnread(watermark *time.Time) bool {
-	return watermark == nil || item.PostedAt.After(*watermark)
 }
 
 type DetailItem struct {
@@ -76,7 +73,18 @@ func Cursor(ctx context.Context, criteria Criteria, page pagination.Page) (*pagi
 	return result.Map(listingRow.item), nil
 }
 
+// Offset raises work_mem because PostgreSQL otherwise parses every matching
+// title again when a common word has more matches than fit in memory.
 func Offset(ctx context.Context, criteria Criteria, offset, limit int) (Page, error) {
+	return db.TransactionValue(ctx, func(ctx context.Context) (Page, error) {
+		if _, err := db.Exec(ctx, "SET LOCAL work_mem = '64MB'"); err != nil {
+			return Page{}, fmt.Errorf("set search memory: %w", err)
+		}
+		return offsetPage(ctx, criteria, offset, limit)
+	})
+}
+
+func offsetPage(ctx context.Context, criteria Criteria, offset, limit int) (Page, error) {
 	query := filtered(criteria)
 	total, err := query.Count(ctx)
 	if err != nil {
@@ -101,8 +109,9 @@ func Offset(ctx context.Context, criteria Criteria, offset, limit int) (Page, er
 	return page, nil
 }
 
-func Count(ctx context.Context, criteria Criteria) (int64, error) {
-	count, err := filtered(criteria).Count(ctx)
+// Count stops at the limit.
+func Count(ctx context.Context, criteria Criteria, limit int) (int64, error) {
+	count, err := db.TableSub(filtered(criteria).Select("id").Limit(limit), "matches").Count(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("count spots: %w", err)
 	}

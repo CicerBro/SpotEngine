@@ -41,13 +41,11 @@ export function FilterLink({ href, onClick, ...props }: InertiaLinkProps & { hre
 
 export function CatalogSearch({ filters }: { filters: Filters }) {
     const [query, setQuery] = useState(filters.q);
-    const [searchIn, setSearchIn] = useState(filters.search_in);
-    const retained = new URLSearchParams(catalogUrl({ ...filters, q: '', search_in: 'title' }).split('?')[1]);
+    const retained = new URLSearchParams(catalogUrl({ ...filters, q: '' }).split('?')[1]);
 
     useEffect(() => {
         setQuery(filters.q);
-        setSearchIn(filters.search_in);
-    }, [filters.q, filters.search_in]);
+    }, [filters.q]);
 
     return (
         <search>
@@ -73,17 +71,6 @@ export function CatalogSearch({ filters }: { filters: Filters }) {
                                 maxLength={512}
                             />
                         </div>
-                        <select
-                            className="field search-scope"
-                            name="search_in"
-                            value={searchIn}
-                            onChange={(event) => setSearchIn(event.currentTarget.value as Filters['search_in'])}
-                            aria-label="Search in"
-                        >
-                            <option value="title">Title</option>
-                            <option value="description">Description</option>
-                            <option value="both">Title and description</option>
-                        </select>
                         <button className="btn btn-primary" type="submit" disabled={processing}>
                             Search
                         </button>
@@ -98,6 +85,11 @@ interface SidebarProps {
     categories: CategoryRoot[];
     filters: Filters;
     unreadCount: number;
+}
+
+// The server stops counting at 10,000.
+function unreadLabel(count: number) {
+    return count < 10_000 ? count.toLocaleString() : `${(9_999).toLocaleString()}+`;
 }
 
 export function CatalogSidebar({ categories, filters, unreadCount }: SidebarProps) {
@@ -165,7 +157,7 @@ export function CatalogSidebar({ categories, filters, unreadCount }: SidebarProp
                         onClick={() => router.get(catalogUrl({ ...filters, new: !filters.new }), {}, catalogVisit)}
                     >
                         <span>Unread only</span>
-                        <span className="unread-total">{unreadCount.toLocaleString()}</span>
+                        <span className="unread-total">{unreadLabel(unreadCount)}</span>
                         <span className="switch-track" aria-hidden="true" />
                     </button>
                 </div>
@@ -243,14 +235,8 @@ interface Chip {
 export function ActiveFilters({ categories, filters }: Pick<SidebarProps, 'categories' | 'filters'>) {
     const category = categories.find(({ code }) => code === filters.cat);
     const choices = category?.facets.flatMap(({ choices }) => choices) ?? [];
-    const scope =
-        filters.search_in === 'both'
-            ? 'Title and description'
-            : filters.search_in === 'description'
-              ? 'Description'
-              : 'Title';
     const chips: Chip[] = [];
-    if (filters.q) chips.push({ id: 'q', label: `${scope}: ${filters.q}`, changes: { q: '', search_in: 'title' } });
+    if (filters.q) chips.push({ id: 'q', label: `Title: ${filters.q}`, changes: { q: '' } });
     if (category) chips.push({ id: 'category', label: category.name, changes: { cat: '', subcat: [] } });
     for (const code of filters.subcat) {
         chips.push({

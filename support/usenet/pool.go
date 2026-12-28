@@ -11,9 +11,14 @@ import (
 
 var errPoolWait = errors.New("NNTP pool has no available connection")
 
+// Providers drop idle clients, sometimes without a visible close. Such a socket
+// would hold the next request until its read timeout.
+const maxIdle = time.Minute
+
 type socket struct {
 	conn      *nntp.Conn
 	slot      *slot
+	idleSince time.Time
 	pass      uint64
 	group     nntp.Group
 	groupAt   time.Time
@@ -71,7 +76,7 @@ func (p *pool) take(ctx context.Context, fresh bool) (*socket, error) {
 		s := p.idle[last]
 		p.idle[last] = nil
 		p.idle = p.idle[:last]
-		if !fresh && s.conn.Usable() {
+		if !fresh && s.conn.Usable() && time.Since(s.idleSince) < maxIdle {
 			p.mu.Unlock()
 			return s, nil
 		}
@@ -124,6 +129,7 @@ func (p *pool) put(s *socket, discard bool) {
 	if discard || retire {
 		delete(p.open, s)
 	} else {
+		s.idleSince = time.Now()
 		p.idle = append(p.idle, s)
 	}
 	p.notify()

@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"net/url"
 	"strings"
 	"time"
 
@@ -40,12 +39,12 @@ type spotDetail struct {
 	EnrichmentState   string        `json:"enrichment_state"`
 }
 
-func makeSpotRow(item search.Item, watermark *time.Time) spotRow {
+func makeSpotRow(item search.Item, unread search.Unread) spotRow {
 	path := "/spots/" + item.PublicID
 	row := spotRow{
 		ID: item.PublicID, Title: item.Title, Poster: item.Poster, Tag: item.Tag, PostedAt: item.PostedAt,
 		Size: item.Size, CategoryCode: item.CategoryCode, CategoryLabel: item.CategoryCode,
-		Subcategories: item.Subcategories, HasNZB: item.HasNZB, IsUnread: item.IsUnread(watermark),
+		Subcategories: item.Subcategories, HasNZB: item.HasNZB, IsUnread: unread.Includes(item.PostedAt),
 		DetailURL: path, PreviewURL: path + "/image",
 	}
 	if root, ok := categories.Lookup(item.CategoryCode); ok {
@@ -79,15 +78,6 @@ func subcategoryLabels(item search.DetailItem) []string {
 	}
 
 	return labels
-}
-
-func websiteURL(value string) *string {
-	link, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || link.Hostname() == "" || link.User != nil || (link.Scheme != "https" && link.Scheme != "http") {
-		return nil
-	}
-	href := link.String()
-	return &href
 }
 
 type sidebarRoot struct {

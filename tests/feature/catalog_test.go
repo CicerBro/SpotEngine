@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 
@@ -17,7 +18,7 @@ import (
 	"app/tests"
 )
 
-func TestCatalogSearchFieldsAndWildcards(t *testing.T) {
+func TestCatalogSearchMatchesTitles(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
 	ctx := client.Context()
@@ -25,26 +26,21 @@ func TestCatalogSearchFieldsAndWildcards(t *testing.T) {
 
 	candyland := catalogSpot(t, ctx, "Candyland", "", posted, "01", nil)
 	candy := catalogSpot(t, ctx, "Candy", "", posted, "01", nil)
-	confection := catalogSpot(t, ctx, "Confection", "Candy and running", posted, "01", nil)
-	running := catalogSpot(t, ctx, "Running Log", "", posted, "01", nil)
+	catalogSpot(t, ctx, "Confection", "Candy and running", posted, "01", nil)
+	catalogSpot(t, ctx, "Running Log", "", posted, "01", nil)
 
 	cases := []struct {
-		field search.Field
-		q     string
-		want  []string
+		q    string
+		want []string
 	}{
-		{search.Title, "candy", []string{candy}},
-		{search.Title, "candy*", []string{candy, candyland}},
-		{search.Title, "candy%", []string{candy, candyland}},
-		{search.Title, "run", []string{}},
-		{search.Description, "run", []string{confection}},
-		{search.Both, "run", []string{running, confection}},
-		{search.Both, "candy*", []string{confection, candy, candyland}},
-		{search.Both, "candy%", []string{confection, candy, candyland}},
+		{"candy", []string{candy}},
+		{"candy*", []string{candy, candyland}},
+		{"candy%", []string{candy, candyland}},
+		{"run", []string{}},
 	}
 	for _, tc := range cases {
-		t.Run(string(tc.field)+"/"+tc.q, func(t *testing.T) {
-			query := url.Values{"q": {tc.q}, "search_in": {string(tc.field)}}
+		t.Run(tc.q, func(t *testing.T) {
+			query := url.Values{"q": {tc.q}}
 			page := client.ActingAs(&user).Get("/?" + query.Encode()).
 				AssertOK().AssertInertia("Spots/Index").
 				Prop[[]struct {
@@ -58,7 +54,7 @@ func TestCatalogSearchFieldsAndWildcards(t *testing.T) {
 				t.Fatalf("listing spot IDs = %v, want %v", got, tc.want)
 			}
 
-			apiQuery := url.Values{"t": {"search"}, "apikey": {user.APIKey}, "field": {string(tc.field)}, "q": {tc.q}}
+			apiQuery := url.Values{"t": {"search"}, "apikey": {user.APIKey}, "q": {tc.q}}
 			body := client.Get("/api?" + apiQuery.Encode()).AssertOK().Body
 			var rss struct {
 				XMLName xml.Name `xml:"rss"`
@@ -77,6 +73,84 @@ func TestCatalogSearchFieldsAndWildcards(t *testing.T) {
 				t.Fatalf("Newznab spot GUIDs = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCatalogSearchSplitsJoinedWords(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	posted := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+
+	titles := map[string]string{}
+	for _, title := range []string{
+		"The.Harbour.Show.S01E02.1080p.WEB-DL.DD5.1.x264-GROUP",
+		"The Harbour Show S01E03 720p",
+		"Harbour_Tales_2026-12-27.mkv",
+		"Night+Day/Dusk~Dawn <Extended Cut>",
+		"Miller's R&B Mix 1.5",
+	} {
+		titles[catalogSpot(t, ctx, title, "", posted, "01", nil)] = title[:8]
+	}
+	const dotted, spaced, tales, night, miller = "The.Harb", "The Harb", "Harbour_", "Night+Da", "Miller's"
+
+	for q, want := range map[string][]string{
+		"harbour show":            {dotted, spaced},
+		"The.Harbour.Show":        {dotted, spaced},
+		"harbour s01e02":          {dotted},
+		"The Harbour Show S01E0*": {dotted, spaced},
+		"the.harb*":               {dotted, spaced},
+		"harbour.sh*.s01e02":      {dotted},
+		"show.harbour":            {dotted, spaced},
+		`"show.harbour"`:          {},
+		`"harbour.show"`:          {dotted, spaced},
+		"web dl":                  {dotted},
+		"web-dl":                  {dotted},
+		"x264-group":              {dotted},
+		"dd5.1":                   {dotted},
+		"1.5":                     {miller},
+		`"5.1"`:                   {},
+		"harbour -show":           {tales},
+		`harbour -"show s01e02"`:  {spaced, tales},
+		"harbour -harbour.show":   {tales},
+		"tales or s01e03":         {spaced, tales},
+		"2026 12 27":              {tales},
+		"2026-12-27":              {tales},
+		"dusk dawn extended":      {night},
+		"night & dusk":            {night},
+		`"night & day"`:           {night},
+		"miller's r&b":            {miller},
+		"& - ! ( '":               {},
+		`harbour "`:               {dotted, spaced, tales},
+	} {
+		page, err := search.Offset(ctx, search.Criteria{Text: q}, 0, 100)
+		if err != nil {
+			t.Fatalf("search for %q: %v", q, err)
+		}
+		got := []string{}
+		for _, item := range page.Items {
+			got = append(got, titles[item.PublicID])
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("search for %q = %v, want %v", q, got, want)
+		}
+	}
+}
+
+func TestCatalogTextSearchUsesItsIndex(t *testing.T) {
+	client := tests.New(t)
+	scans, err := db.TransactionValue(client.Context(), func(ctx context.Context) (int64, error) {
+		if _, err := db.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+			return 0, err
+		}
+		if _, err := search.Count(ctx, search.Criteria{Text: "harbour"}, 10); err != nil {
+			return 0, err
+		}
+		return db.SelectOne[int64](ctx, "SELECT pg_stat_get_xact_numscans('spots_title_words_gin'::regclass)")
+	})
+	if err != nil || scans == 0 {
+		t.Fatalf("search made %d scans of the title index: %v", scans, err)
 	}
 }
 
@@ -156,6 +230,29 @@ func TestCatalogReadWatermarkBelongsToEachUser(t *testing.T) {
 	client.ActingAs(&second).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
 		AssertProp("unread_count", 3).
 		AssertPropCount("spots.data", 3)
+}
+
+func TestCatalogReadWatermarkIgnoresFutureDates(t *testing.T) {
+	client := tests.New(t)
+	client.FreezeSecond()
+	user := client.Create(factories.User)
+	ctx := client.Context()
+	now := date.Now(ctx)
+	catalogSpot(t, ctx, "Current", "", now.Add(-time.Hour), "01", nil)
+	catalogSpot(t, ctx, "Future", "", now.Add(23*time.Hour), "01", nil)
+	client.ActingAs(&user).Get("/").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 1).
+		AssertPropCount("spots.data", 2).
+		AssertProp("spots.data.0.is_unread", false)
+	client.ActingAs(&user).Post("/spots/mark-read", nil)
+	client.Refresh(&user)
+
+	client.Travel(6 * time.Hour)
+	arrived := catalogSpot(t, ctx, "Arrived later", "", now.Add(5*time.Hour), "01", nil)
+	client.ActingAs(&user).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 1).
+		AssertPropCount("spots.data", 1).
+		AssertProp("spots.data.0.id", arrived)
 }
 
 func TestCatalogDetailUsesPublicIDAndSafeProps(t *testing.T) {

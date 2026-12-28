@@ -4,7 +4,7 @@ import { AuthLayout } from '@/layouts/auth-layout';
 
 export default function ConfirmPassword() {
     return (
-        <AuthLayout title="Confirm your password" description="Enter your password to continue to security settings.">
+        <AuthLayout title="Confirm your password" description="Enter your password to continue.">
             <Form action="/confirm-password" method="post" className="stack" onError={focusFirstInvalid}>
                 {({ errors, processing }) => (
                     <>

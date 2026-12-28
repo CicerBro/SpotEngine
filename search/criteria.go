@@ -19,8 +19,11 @@ func filtered(criteria Criteria) *db.Query {
 	if criteria.Tag != "" {
 		query = query.WhereEq("tag", searchText(criteria.Tag))
 	}
-	if criteria.UnreadOnly && criteria.Watermark != nil {
-		query = query.WhereGt("spot_posted_at", *criteria.Watermark)
+	if unread := criteria.Unread; unread != nil {
+		query = query.WhereLe("spot_posted_at", unread.Now)
+		if unread.After != nil {
+			query = query.WhereGt("spot_posted_at", *unread.After)
+		}
 	}
 	query = matchFacets(query, categories.GroupFacets(criteria.Subcategories))
 	if criteria.NewznabRoot != 0 {
@@ -38,21 +41,16 @@ func filtered(criteria Criteria) *db.Query {
 		}
 		query = query.WhereRaw("external_identifiers ??| ARRAY[?]::text[]", db.In(identifiers))
 	}
-	query = matchText(query, criteria.Field, criteria.Text)
-	for _, term := range criteria.AdditionalText {
-		query = matchText(query, criteria.Field, term)
+	for _, text := range append([]string{criteria.Text}, criteria.AdditionalText...) {
+		if term := searchText(text); term != "" {
+			query = matchTitle(query, term)
+		}
 	}
 	if len(criteria.TextVariants) > 0 {
 		query = query.WhereGroup(func(group *db.Query) *db.Query {
 			for _, term := range criteria.TextVariants {
-				if term = searchText(term); term == "" {
-					continue
-				}
-				if len(strings.Fields(term)) > 1 && !strings.ContainsAny(term, "*%") {
-					term = `"` + strings.ReplaceAll(term, `"`, " ") + `"`
-				}
 				group = group.OrWhereGroup(func(variant *db.Query) *db.Query {
-					return matchText(variant, Title, term)
+					return matchTitle(variant, `"`+term+`"`)
 				})
 			}
 			return group
@@ -107,86 +105,15 @@ func matchNewznab(query *db.Query, ids []int) *db.Query {
 	})
 }
 
-const (
-	titleVector       = "to_tsvector('simple', title)"
-	descriptionVector = "to_tsvector('english', description)"
-	combinedVector    = "to_tsvector('english', title || ' ' || description)"
-)
-
-var stripWildcards = strings.NewReplacer("*", "", "%", "")
-
-func matchText(query *db.Query, field Field, text string) *db.Query {
-	term := searchText(text)
-	if term == "" {
-		return query
-	}
-	switch field {
-	case Description:
-		return query.WhereRaw(descriptionVector+" @@ websearch_to_tsquery('english', ?)", stripWildcards.Replace(term))
-	case Both:
-		if !strings.ContainsAny(term, "*%") {
-			return query.WhereRaw(combinedVector+" @@ websearch_to_tsquery('english', ?)", term)
-		}
-		return query.WhereGroup(func(group *db.Query) *db.Query {
-			return matchTitle(group, term).OrWhereRaw(
-				descriptionVector+" @@ websearch_to_tsquery('english', ?)", stripWildcards.Replace(term),
-			)
-		})
-	default:
-		return matchTitle(query, term)
-	}
-}
-
 func matchTitle(query *db.Query, term string) *db.Query {
-	if !strings.ContainsAny(term, "*%") {
-		return query.WhereRaw(titleVector+" @@ websearch_to_tsquery('simple', ?)", term)
-	}
-	prefix := wildcardQuery(term)
-	if prefix == "" {
+	words := textQuery(term)
+	if words == "" {
 		return query.WhereRaw("FALSE")
 	}
 
-	return query.WhereRaw(titleVector+" @@ to_tsquery('simple', ?)", prefix)
+	return query.WhereRaw(titleVector+" @@ to_tsquery('simple', ?)", words)
 }
 
 func searchText(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(text, " "), "\x00", " "))
-}
-
-func wildcardQuery(term string) string {
-	var query strings.Builder
-	operator := " & "
-	for _, word := range strings.Fields(strings.ReplaceAll(term, `"`, " ")) {
-		if strings.EqualFold(word, "or") {
-			operator = " | "
-			continue
-		}
-		base, negative := strings.CutPrefix(word, "-")
-		prefix := strings.HasSuffix(base, "*") || strings.HasSuffix(base, "%")
-		clean := strings.Map(func(r rune) rune {
-			if strings.ContainsRune("*%&|!:<>()'\\", r) {
-				return -1
-			}
-			return r
-		}, base)
-		if clean == "" {
-			operator = " & "
-			continue
-		}
-		if query.Len() > 0 {
-			query.WriteString(operator)
-		}
-		if negative {
-			query.WriteByte('!')
-		}
-		query.WriteByte('\'')
-		query.WriteString(clean)
-		query.WriteByte('\'')
-		if prefix {
-			query.WriteString(":*")
-		}
-		operator = " & "
-	}
-
-	return query.String()
 }

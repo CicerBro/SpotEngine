@@ -1094,19 +1094,16 @@ func TestOnDemandChecksFallbackBeforeDeletingAndEvictsAfterCommit(t *testing.T) 
 	client := tests.Committed(t)
 	ctx := client.Context()
 	q := db.From(ctx)
+	const knownID = "known@example.test"
 	const keptID = "fallback@example.test"
 	const missingID = "missing@example.test"
+	knownPublicID := seedRetrievalSpot(t, ctx, knownID)
 	keptPublicID := seedRetrievalSpot(t, ctx, keptID)
 	missingPublicID := seedRetrievalSpot(t, ctx, missingID)
-	primary := nntptest.Listen(t, nil,
-		[]nntptest.Step{greeting(), missingHead(keptID)},
-		[]nntptest.Step{greeting(), missingHead(missingID)},
-	)
-	fallback := nntptest.Listen(t, nil,
-		[]nntptest.Step{greeting(), headReply("HEAD <"+keptID+">", 0, keptID, true)},
-		[]nntptest.Step{greeting(), missingHead(missingID)},
-	)
-	manager := managerForRetrieval(t, ctx, primary, fallback)
+	provider := func(ids ...string) string {
+		return nntptest.Serve(t, func(command string) string { return headFrom(command, ids...) })
+	}
+	manager := managerForRetrieval(t, ctx, provider(knownID), provider(knownID, keptID))
 	var evicted []string
 	service := retrieval.New(manager, retrieval.Config{Evict: func(id string) error {
 		if _, err := spots.ByPublicID(ctx, q, id); !errors.Is(err, sql.ErrNoRows) {
@@ -1115,15 +1112,18 @@ func TestOnDemandChecksFallbackBeforeDeletingAndEvictsAfterCommit(t *testing.T) 
 		evicted = append(evicted, id)
 		return nil
 	}})
-	kept, err := service.EnrichOnDemand(ctx, keptPublicID)
-	if err != nil || kept.EnrichmentState != spots.Enriched || !slices.Equal(kept.NZBSegments, []string{"segment@example.test"}) {
-		t.Fatalf("fallback enrichment = %+v, %v", kept, err)
+	if _, err := service.EnrichOnDemand(ctx, knownPublicID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := service.EnrichOnDemand(ctx, missingPublicID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing on both providers = %v", err)
 	}
 	if !slices.Equal(evicted, []string{missingPublicID}) {
 		t.Fatalf("evicted spot IDs = %v", evicted)
+	}
+	kept, err := service.EnrichOnDemand(ctx, keptPublicID)
+	if err != nil || kept.EnrichmentState != spots.Enriched || !slices.Equal(kept.NZBSegments, []string{"segment@example.test"}) {
+		t.Fatalf("fallback enrichment = %+v, %v", kept, err)
 	}
 	var deleted, missing int64
 	if err := q.QueryRowContext(ctx, `SELECT deleted, (deletion_reasons->>'missing_article')::bigint
@@ -1212,8 +1212,17 @@ func headReply(command string, number int, messageID string, valid bool) nntptes
 	return nntptest.Step{Command: command, Reply: []string{reply + ".\r\n"}}
 }
 
-func missingHead(messageID string) nntptest.Step {
-	return nntptest.Step{Command: "HEAD <" + messageID + ">", Reply: []string{"430 No such article\r\n"}}
+// headFrom serves valid headers for the listed articles and 430 for any other.
+func headFrom(command string, ids ...string) string {
+	id, isHead := strings.CutPrefix(command, "HEAD ")
+	if !isHead {
+		return ""
+	}
+	id = strings.Trim(id, "<>")
+	if !slices.Contains(ids, id) {
+		return "430 No such article\r\n"
+	}
+	return headReply(command, 0, id, true).Reply[0]
 }
 
 func TestReplayModerationUsesOnlyScannedHistoryAndPreservesCheckpoints(t *testing.T) {

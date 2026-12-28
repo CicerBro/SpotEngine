@@ -1,6 +1,7 @@
 package retrieval
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -39,14 +40,9 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 	eligibleAt := date.Now(ctx)
 	var progress EnrichProgress
 	var tuner headTuner
+	var outage error
 	if options.Progress != nil {
-		var ready, due int64
-		err := run.conn.QueryRowContext(ctx, `SELECT
-			count(*) FILTER (WHERE enrichment_state='pending' OR ($1 AND enrichment_state='failed')),
-			count(*) FILTER (WHERE enrichment_state='retryable' AND enrich_after <= $2)
-			FROM spots WHERE NOT $3 OR message_id IN (
-				SELECT target_message_id FROM spot_moderations WHERE disposition='pending'
-			)`, options.RetryFailed, eligibleAt, options.ModerationOnly).Scan(&ready, &due)
+		ready, due, err := spots.CountEligible(ctx, run.conn, options.RetryFailed, options.ModerationOnly, eligibleAt)
 		if err != nil {
 			return fmt.Errorf("count eligible spots: %w", err)
 		}
@@ -132,25 +128,36 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 		// Select on the writer's session during HEAD I/O. Only one batch may run ahead.
 		next, selectErr := nextBatch(current.candidates)
 		current.wait(ctx, options.Waiting)
-		if current.err != nil {
-			return fmt.Errorf("spots %d-%d not committed (%d/%d HEADs completed in %s): %w",
-				run.summary.Processed+1, run.summary.Processed+count, current.completed.Load(), count,
-				current.timing.Heads.Round(time.Millisecond), current.err)
-		}
 		if stopping(options.Stop) {
 			return context.Canceled
 		}
-		batch = next
-		if batch != nil {
+		batch = nil
+		if next != nil && current.err == nil {
+			batch = next
 			batch.start(ctx, s)
 		}
 		started := date.Now(ctx)
-		results, err := current.results(ctx, s, usenet.Enrich)
-		if err != nil {
-			return err
-		}
+		results, headErr := current.results(ctx, s, usenet.Enrich)
 		if stopping(options.Stop) {
 			return context.Canceled
+		}
+		settled := int64(0)
+		for _, result := range results {
+			if !result.Unresolved() {
+				settled++
+			}
+		}
+		if headErr != nil {
+			outcome := "partly committed"
+			if settled == 0 {
+				outcome = "not committed"
+			}
+			headErr = fmt.Errorf("spots %d-%d %s (%d/%d HEADs completed in %s): %w",
+				run.summary.Processed+1, run.summary.Processed+count, outcome, current.completed.Load(), count,
+				current.timing.Heads.Round(time.Millisecond), headErr)
+			if settled == 0 {
+				return headErr
+			}
 		}
 		writeStarted := date.Now(ctx)
 		stats, unresolved, err := run.writeEnrichment(ctx, current.candidates, results)
@@ -160,7 +167,11 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 		current.timing.Processing = writeStarted.Sub(started)
 		current.timing.Write = date.Now(ctx).Sub(writeStarted)
 		s.evict(stats)
-		run.committed(count, stats)
+		run.committed(settled, stats)
+		if headErr != nil && !errors.Is(headErr, errKnownMissing) {
+			return headErr
+		}
+		outage = cmp.Or(outage, headErr)
 		skipped = append(skipped, unresolved...)
 		if batch == nil && selectErr == nil && limit == 0 {
 			// New spots may have arrived after the last prefetch saw an empty queue.
@@ -191,7 +202,7 @@ func (s *Service) enrich(ctx context.Context, run *commandRun, options EnrichOpt
 			return selectErr
 		}
 	}
-	return nil
+	return outage
 }
 
 func (run *commandRun) writeEnrichment(ctx context.Context, candidates []spots.Spot, results []spots.Result) (batchStats, []int64, error) {
@@ -212,6 +223,10 @@ func (run *commandRun) writeEnrichment(ctx context.Context, candidates []spots.S
 		stats.enriched += int64(len(enriched))
 		for index, candidate := range candidates {
 			if enriched[candidate.MessageID] {
+				continue
+			}
+			if results[index].Unresolved() {
+				unresolved = append(unresolved, candidate.ID)
 				continue
 			}
 			change, err := applyResult(ctx, tx, candidate, results[index])
@@ -373,18 +388,20 @@ func (b *enrichmentBatch) fetch(ctx context.Context, s *Service, command usenet.
 			b.timing.SelectedRate = b.tuner.bestRate
 		}
 	}
-	return err
+	return cmp.Or(err, s.checkMissing(ctx, primary, b.outcomes, b.stop))
 }
 
+// results may accompany an error with the spots that both providers could settle.
 func (b *enrichmentBatch) results(ctx context.Context, s *Service, command usenet.Command) ([]spots.Result, error) {
-	if err := s.resolveMissing(ctx, command, b.requests, b.outcomes, b.stop); err != nil {
+	if b.outcomes == nil {
+		return nil, b.err
+	}
+	fallbackErr := s.resolveMissing(ctx, command, b.requests, b.outcomes, b.stop)
+	results, err := s.parseHeads(ctx, b.requests, b.outcomes)
+	if err != nil {
 		return nil, err
 	}
-	results := make([]spots.Result, len(b.outcomes))
-	err := s.parseHeads(ctx, b.requests, b.outcomes, func(index int, result spots.Result) {
-		results[index] = result
-	})
-	return results, err
+	return results, cmp.Or(b.err, fallbackErr)
 }
 
 func (s *Service) EnrichOnDemand(ctx context.Context, publicID string) (spots.Spot, error) {
@@ -392,7 +409,7 @@ func (s *Service) EnrichOnDemand(ctx context.Context, publicID string) (spots.Sp
 	if err != nil || spot.EnrichmentState == spots.Enriched {
 		return spot, err
 	}
-	if s.providers == nil || s.providers.Primary() == "" {
+	if s.providers == nil || s.providers.Primary() == "" || s.failed.Active(publicID, date.Now(ctx)) {
 		return spot, ErrEnrichmentUnavailable
 	}
 
@@ -425,6 +442,10 @@ func (s *Service) EnrichOnDemand(ctx context.Context, publicID string) (spots.Sp
 func (s *Service) finishEnrichment(ctx context.Context, original spots.Spot, call *enrichmentCall) {
 	defer call.cancel()
 	call.spot, call.err = s.enrichOnDemand(ctx, original)
+	if errors.Is(call.err, ErrEnrichmentUnavailable) && ctx.Err() == nil &&
+		!errors.Is(call.err, usenet.ErrCapacity) && !errors.Is(call.err, nntp.ErrQuota) {
+		s.failed.Start(original.PublicID, date.Now(ctx))
+	}
 	s.mu.Lock()
 	if s.inFlight[original.PublicID] == call {
 		delete(s.inFlight, original.PublicID)
@@ -440,11 +461,10 @@ func (s *Service) enrichOnDemand(ctx context.Context, original spots.Spot) (spot
 	}
 	started := date.Now(ctx)
 	batch := enrichmentBatch{candidates: []spots.Spot{original}}
-	if err := batch.fetch(ctx, s, usenet.Web); err != nil {
-		return original, errors.Join(ErrEnrichmentUnavailable, err)
-	}
+	batch.err = batch.fetch(ctx, s, usenet.Web)
 	results, err := batch.results(ctx, s, usenet.Web)
-	if err != nil {
+	// Scheduled enrichment owns the retry budget. A page view must not use it up.
+	if len(results) == 0 || results[0].Unresolved() || results[0].State == spots.Retryable {
 		return original, errors.Join(ErrEnrichmentUnavailable, err)
 	}
 	result := results[0]

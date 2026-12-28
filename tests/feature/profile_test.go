@@ -51,7 +51,6 @@ func TestProfileRequiresRecentConfirmationForSensitiveActions(t *testing.T) {
 	jsonClient := client.WithHeader("Accept", "application/json")
 	jsonClient.Get("/profile/api-key/value").AssertStatus(http.StatusLocked)
 	jsonClient.PatchJSON("/profile", map[string]string{"display_name": "Updated Name", "email": newEmail}).AssertStatus(http.StatusLocked)
-	jsonClient.PatchJSON("/profile/email", map[string]string{"email": newEmail}).AssertStatus(http.StatusLocked)
 	jsonClient.PatchJSON("/profile/password", map[string]string{"password": newPassword}).AssertStatus(http.StatusLocked)
 	jsonClient.PostJSON("/profile/api-key", nil).AssertStatus(http.StatusLocked)
 	client.Get("/profile/api-key").AssertRedirect("/confirm-password")
@@ -64,7 +63,6 @@ func TestProfileRequiresRecentConfirmationForSensitiveActions(t *testing.T) {
 		AssertJSONPath("apiKey", user.APIKey)
 	existing := identityUser(t, client, "existing", "")
 	jsonClient.PatchJSON("/profile", map[string]string{"display_name": "Updated Name", "email": strings.ToUpper(existing.Email)}).AssertUnprocessable()
-	jsonClient.PatchJSON("/profile/email", map[string]string{"email": strings.ToUpper(existing.Email)}).AssertUnprocessable()
 	client.Patch("/profile", url.Values{
 		"display_name": {"Updated Name"}, "email": {strings.ToUpper(newEmail)}, "time_zone": {"UTC"},
 	}).AssertRedirect("/profile")

@@ -1,19 +1,16 @@
 package profile
 
 import (
-	"context"
+	"errors"
 	"net/http"
-	"strings"
-	"unicode"
 
 	"go.laravel.com/auth"
-	"go.laravel.com/date"
-	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 	"app/support/identity"
 )
@@ -54,58 +51,26 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	name := strings.TrimSpace(form.DisplayName)
-	if name == "" || strings.ContainsFunc(name, unicode.IsControl) {
-		return web.Invalid("display_name", "Enter a valid display name.")
-	}
-
 	user := models.CurrentUser(r)
-	rawEmail := strings.TrimSpace(form.Email)
-	email := identity.Normalize(rawEmail)
-	if rawEmail != "" && email != user.Email {
-		return auth.RequirePassword{}.Handle(r, func(r *web.Request) *web.Response {
-			if !identity.ValidEmail(email) {
-				return web.Invalid("email", "Enter a valid email address.")
-			}
-			affected, err := db.TransactionValue(r, func(ctx context.Context) (int64, error) {
-				return db.Table("users").
-					WhereEq("id", user.ID).
-					WhereEq("active", true).
-					WhereEq("must_reenroll_two_factor", false).
-					Update(ctx, db.Values{
-						"display_name": name,
-						"time_zone":    form.TimeZone,
-						"email":        email,
-						"updated_at":   date.Now(ctx),
-					})
-			})
-			if db.IsUniqueViolation(err) {
-				return web.Invalid("email", "That email address is already in use.")
-			}
-			if err != nil {
-				return web.Fail(err)
-			}
-			if affected == 0 {
-				return web.Abort(http.StatusForbidden)
-			}
-
-			inertia.Flash(r, "status", "Profile updated.")
-			return web.RedirectRoute("profile")
-		})
+	changes := actions.ProfileChanges{DisplayName: form.DisplayName, TimeZone: form.TimeZone}
+	if email := identity.Normalize(form.Email); email != "" && email != user.Email {
+		changes.Email = email
+		return auth.RequirePassword{}.Handle(r, func(r *web.Request) *web.Response { return save(r, user.ID, changes) })
 	}
+	return save(r, user.ID, changes)
+}
 
-	affected, err := db.Table("users").
-		WhereEq("id", user.ID).
-		WhereEq("active", true).
-		WhereEq("must_reenroll_two_factor", false).
-		Update(r, db.Values{"display_name": name, "time_zone": form.TimeZone, "updated_at": date.Now(r)})
+func save(r *web.Request, userID int64, changes actions.ProfileChanges) *web.Response {
+	err := actions.UpdateProfile(r, userID, changes)
+	if field, message, ok := actions.InvalidField(err); ok {
+		return web.Invalid(field, message)
+	}
+	if errors.Is(err, actions.ErrInactiveAccount) {
+		return web.Abort(http.StatusForbidden)
+	}
 	if err != nil {
 		return web.Fail(err)
 	}
-	if affected == 0 {
-		return web.Abort(http.StatusForbidden)
-	}
-
 	inertia.Flash(r, "status", "Profile updated.")
 	return web.RedirectRoute("profile")
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -79,6 +80,22 @@ func (s *Service) Download(ctx context.Context, publicID string, userID int64, a
 		request.AfterResponse(delivery.Close)
 	}
 	return delivery, nil
+}
+
+// Respond downloads the NZB for the user or reports why it could not.
+func (s *Service) Respond(r *web.Request, publicID string, userID int64) *web.Response {
+	delivery, err := s.Download(r, publicID, userID, strings.Join(r.Header.Values("Accept-Encoding"), ","))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return web.Abort(http.StatusNotFound)
+	case errors.Is(err, ErrNotAcceptable):
+		return web.Abort(http.StatusNotAcceptable).WithHeader("Vary", "Accept-Encoding")
+	case errors.Is(err, ErrUnavailable):
+		return web.Abort(http.StatusServiceUnavailable)
+	case err != nil:
+		return web.Fail(err)
+	}
+	return delivery.Response()
 }
 
 func (d *Delivery) prepareIdentity(entry *cacheEntry) error {

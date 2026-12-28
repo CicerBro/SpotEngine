@@ -16,6 +16,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -150,6 +151,19 @@ func (key PublicKey) rsaKey(allowLegacy bool) *rsa.PublicKey {
 		return nil
 	}
 	return &rsa.PublicKey{N: n, E: int(e)}
+}
+
+// LegacyVerificationAvailable reports whether OpenSSL can check 384-bit and
+// 512-bit keys, which Go refuses.
+func LegacyVerificationAvailable() bool {
+	return legacyVerifier() != nil
+}
+
+// NeedsLegacyVerification reports whether the parser trusts keys that Go refuses.
+func (p Parser) NeedsLegacyVerification() bool {
+	return p.VerifyLegacyPosterSignatures || slices.ContainsFunc(p.ModeratorKeys, func(key PublicKey) bool {
+		return key.Modulus == teamONGModulus
+	})
 }
 
 type legacyVerifyFunc func(*rsa.PublicKey, []byte, []byte) bool

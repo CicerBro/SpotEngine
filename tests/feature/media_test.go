@@ -16,12 +16,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"app/database/factories"
 	"app/downloads"
 	"app/nntp"
+	"app/nntp/nntptest"
 	"app/services"
 	"app/support/usenet"
 	"app/tests"
@@ -393,5 +395,77 @@ func TestCachePruneChecksGzipIntegrityAndAge(t *testing.T) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("prune left cache file %q: %v", path, err)
 		}
+	}
+}
+
+func bodyReply(id, body string) string {
+	return "222 0 <" + id + "> Body\r\n" + body + "\r\n.\r\n"
+}
+
+func TestDownloadReplacesAConnectionTheProviderClosed(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	body := func(id string) nntptest.Step {
+		return nntptest.Step{Command: "BODY <" + id + ">", Reply: []string{bodyReply(id, mediaFixtureNZB)}}
+	}
+	// Each connection closes after one reply, while the pool still considers it usable.
+	address := nntptest.Listen(t, nil,
+		[]nntptest.Step{greeting(), body("one@example.test")},
+		[]nntptest.Step{greeting(), body("two@example.test")},
+	)
+	installTestDownloads(t, client, &tests.BodyServer{Address: address}, nil)
+	for _, name := range []string{"one", "two"} {
+		_, public := mediaSpot(t, client.Context(), name, []string{name + "@example.test"}, nil)
+		client.ActingAs(&user).Get("/spots/" + public + "/nzb").AssertOK()
+	}
+}
+
+func TestImageFailuresCoolDownAndDamagedFilesAreReplaced(t *testing.T) {
+	client := tests.New(t)
+	client.Freeze()
+	ctx := client.Context()
+	user := client.Create(factories.User)
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	const id = "cover@example.test"
+	var available atomic.Bool
+	var requests atomic.Int64
+	address := nntptest.Serve(t, func(command string) string {
+		if !strings.HasPrefix(command, "BODY ") {
+			return ""
+		}
+		requests.Add(1)
+		if !available.Load() {
+			return "430 No such article\r\n"
+		}
+		return bodyReply(id, "Content-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(imageData.Bytes()))
+	})
+	_, _, root := installTestDownloads(t, client, &tests.BodyServer{Address: address}, nil)
+	_, public := mediaSpot(t, ctx, "Cover", []string{"nzb@example.test"}, []string{id})
+	url := "/spots/" + public + "/image"
+
+	for range 3 {
+		client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/svg+xml")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("unavailable image was requested %d times", got)
+	}
+	available.Store(true)
+	client.Travel(5 * time.Minute)
+	client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png")
+
+	path := singleMediaFile(t, root, "images", public, ".png")
+	damaged := bytes.Clone(imageData.Bytes())
+	damaged[len(damaged)/2] ^= 1
+	if err := os.WriteFile(path, damaged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.ActingAs(&user).Get(url).AssertOK(); got.Body != imageData.String() {
+		t.Fatal("damaged image was served from the cache")
+	}
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("image requests = %d, want 3", got)
 	}
 }

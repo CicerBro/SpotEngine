@@ -1,12 +1,11 @@
 package bbcode
 
 import (
+	"app/support/weburl"
 	"html"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -260,7 +259,7 @@ func renderTag(input string, current tag, inner []tag, end, depth int, allowLink
 
 	switch current.kind {
 	case ImageLink:
-		node.Href = safeURL(decodeEntities(text))
+		node.Href = weburl.Clean(decodeEntities(text))
 		if !allowLinks {
 			return Node{Kind: Text, Text: "Image link"}, node.Href != ""
 		}
@@ -281,11 +280,11 @@ func renderTag(input string, current tag, inner []tag, end, depth int, allowLink
 		}
 		if value == "" {
 			text = decodeEntities(text)
-			node.Href = safeURL(text)
+			node.Href = weburl.Clean(text)
 			node.Text = strings.TrimSpace(text)
 			return node, node.Href != ""
 		}
-		node.Href = safeURL(decodeEntities(value))
+		node.Href = weburl.Clean(decodeEntities(value))
 		if node.Href == "" {
 			return Node{}, false
 		}
@@ -375,7 +374,7 @@ func addText(nodes []Node, text string, allowLinks bool) []Node {
 	position := 0
 	for _, match := range linkPattern.FindAllStringIndex(text, -1) {
 		label := strings.TrimRight(text[match[0]:match[1]], ".,;:!?)")
-		href := safeURL(label)
+		href := weburl.Clean(label)
 		if href == "" {
 			continue
 		}
@@ -384,20 +383,4 @@ func addText(nodes []Node, text string, allowLinks bool) []Node {
 		position = match[0] + len(label)
 	}
 	return addText(nodes, text[position:], false)
-}
-
-func safeURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if strings.ContainsRune(raw, '\\') || strings.IndexFunc(raw, func(character rune) bool {
-		return unicode.IsSpace(character) || unicode.IsControl(character)
-	}) >= 0 {
-		return ""
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Hostname() == "" || parsed.Opaque != "" ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return ""
-	}
-	parsed.Host = strings.ToLower(parsed.Host)
-	return parsed.String()
 }

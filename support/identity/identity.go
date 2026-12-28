@@ -11,8 +11,13 @@ func Normalize(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+// ValidName accepts a nonempty name without control characters.
+func ValidName(name string, limit int) bool {
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= limit && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
 func ValidEmail(email string) bool {
-	if email == "" || !utf8.ValidString(email) || utf8.RuneCountInString(email) > 255 || strings.ContainsFunc(email, unicode.IsControl) {
+	if !ValidName(email, 255) {
 		return false
 	}
 	address, err := mail.ParseAddress(email)

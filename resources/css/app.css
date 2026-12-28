@@ -1755,7 +1755,7 @@
 
     .catalog-search {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 11rem) auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 0.5rem;
     }
 
@@ -2383,18 +2383,6 @@
         }
         .detail-image img {
             max-height: 20rem;
-        }
-    }
-
-    @media (max-width: 30rem) {
-        .catalog-search {
-            grid-template-columns: minmax(0, 1fr) auto;
-        }
-        .catalog-search .query-field {
-            grid-column: 1 / -1;
-        }
-        .catalog-search .search-scope {
-            font-size: max(1rem, 1em);
         }
     }
 

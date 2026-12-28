@@ -12,10 +12,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"strings"
 
-	"golang.org/x/text/encoding/ianaindex"
 	"golang.org/x/text/encoding/unicode"
+
+	"app/spotnet"
 )
 
 const (
@@ -218,21 +218,7 @@ func validateNZBTokens(reader *bufio.Reader, utf16BOM bool) error {
 	}
 
 	decoder := xml.NewDecoder(reader)
-	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		if utf16BOM {
-			switch strings.ToLower(label) {
-			case "utf-16", "utf-16be", "utf-16le":
-				return input, nil
-			default:
-				return nil, errors.New("NZB encoding conflicts with UTF-16 BOM")
-			}
-		}
-		encoding, err := ianaindex.IANA.Encoding(label)
-		if err != nil || encoding == nil {
-			return nil, errors.New("unsupported NZB character encoding")
-		}
-		return encoding.NewDecoder().Reader(input), nil
-	}
+	decoder.CharsetReader = spotnet.XMLCharsetReader(utf16BOM)
 	depth := 0
 	hasRoot, hasDoctype, firstToken := false, false, true
 	for {

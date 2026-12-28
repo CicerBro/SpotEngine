@@ -2,8 +2,8 @@ package actions
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"go.laravel.com/db"
@@ -56,19 +56,16 @@ func deleteBatch(ctx context.Context, cutoff time.Time, batch []cleanupCandidate
 		var err error
 		removed, err = db.Table("spots").SelectRaw("public_id::text").
 			WhereIn("id", ids).WhereLt("spot_posted_at", cutoff).DeleteReturning[[]string](tx)
-		if err != nil || len(removed) == 0 {
-			return err
-		}
-		return db.AfterCommit(tx, func(context.Context) error {
-			var evictionError error
-			for _, id := range removed {
-				evictionError = errors.Join(evictionError, evict(id))
-			}
-			return evictionError
-		})
+		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	for _, id := range removed {
+		// The spot is gone either way. The daily cache cleanup removes leftover files.
+		if err := evict(id); err != nil {
+			slog.WarnContext(ctx, "could not remove cached files of a deleted spot", "spot", id, "error", err)
+		}
 	}
 	return int64(len(removed)), nil
 }

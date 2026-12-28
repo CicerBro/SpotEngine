@@ -20,6 +20,7 @@ const (
 	ReasonMissingXML           Reason = "missing_xml"
 	ReasonMalformedXML         Reason = "malformed_xml"
 	ReasonUnusableNZB          Reason = "unusable_nzb"
+	ReasonOversizedMetadata    Reason = "oversized_metadata"
 	ReasonBannedPoster         Reason = "banned_poster"
 	ReasonAuthorizedModeration Reason = "authorized_moderation"
 
@@ -42,6 +43,9 @@ type Result struct {
 	Details Details
 	At      time.Time
 }
+
+// Unresolved reports that no provider settled the lookup, so nothing changes.
+func (r Result) Unresolved() bool { return r.State == Pending && r.Reason == "" }
 
 type Change struct {
 	Added    bool
@@ -162,7 +166,7 @@ func Apply(ctx context.Context, tx Queryer, original Spot, result Result) (Chang
 	if err != nil {
 		return Change{}, err
 	}
-	recheck := result.State == Pending && result.Reason == ""
+	recheck := result.Unresolved()
 	if current.MessageID != original.MessageID || current.EnrichmentVersion != original.EnrichmentVersion ||
 		(current.EnrichmentState == Enriched && !recheck) {
 		return Change{Stale: true}, nil
@@ -269,8 +273,8 @@ func setResult(spot *Spot, result Result, inserting bool) error {
 		if details.Verified {
 			spot.OwnerFingerprint = cleanText(details.OwnerFingerprint)
 		}
-		spot.NZBSegments = usableSegments(details.NZBSegments)
-		spot.ImageSegments = usableSegments(details.ImageSegments)
+		spot.NZBSegments = spotnet.UsableSegments(details.NZBSegments)
+		spot.ImageSegments = spotnet.UsableSegments(details.ImageSegments)
 		spot.Verified = details.Verified
 		spot.EnrichmentState = Enriched
 		spot.EnrichmentVersion++
@@ -298,7 +302,7 @@ func setResult(spot *Spot, result Result, inserting bool) error {
 
 func rejectionReason(ctx context.Context, tx Queryer, spot Spot, result Result) (Reason, error) {
 	switch result.Reason {
-	case ReasonMissingArticle, ReasonMissingXML, ReasonMalformedXML, ReasonUnusableNZB:
+	case ReasonMissingArticle, ReasonMissingXML, ReasonMalformedXML, ReasonUnusableNZB, ReasonOversizedMetadata:
 		return result.Reason, nil
 	case "":
 	default:
@@ -367,16 +371,6 @@ func cleanOverview(spot Spot) Spot {
 
 func cleanText(value string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", ""), "\uFFFD")
-}
-
-func usableSegments(segments []string) []string {
-	var result []string
-	for _, segment := range segments {
-		if id, err := spotnet.NormalizeMessageID(segment); err == nil {
-			result = append(result, id)
-		}
-	}
-	return result
 }
 
 func jsonStrings(list []string) string {

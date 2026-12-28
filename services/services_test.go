@@ -32,6 +32,26 @@ func TestSpotnetVerificationDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestMissingOpenSSLStopsStartupUnlessOptedOut(t *testing.T) {
+	optOut := map[string]string{"SPOTNET_MODERATOR_KEYS": "none", "SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES": "false"}
+	for _, tc := range []struct {
+		name      string
+		vars      map[string]string
+		available bool
+		fails     bool
+	}{
+		{"available", nil, true, false},
+		{"defaults", nil, false, true},
+		{"moderation only", map[string]string{"SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES": "false"}, false, true},
+		{"posters only", map[string]string{"SPOTNET_MODERATOR_KEYS": "none"}, false, true},
+		{"opted out", optOut, false, false},
+	} {
+		if err := CheckSignatureSupport(config.NewEnv(tc.vars), tc.available); (err != nil) != tc.fails {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
 func TestProviderPipelineDepth(t *testing.T) {
 	env := config.NewEnv(map[string]string{"NNTP_HOST": "primary.test"})
 	cfg := provider(env, "NNTP_").NNTP

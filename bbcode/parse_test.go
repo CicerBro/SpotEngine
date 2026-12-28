@@ -1,6 +1,7 @@
 package bbcode
 
 import (
+	"app/support/weburl"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -174,7 +175,7 @@ func FuzzParse(f *testing.F) {
 		for len(pending) > 0 {
 			node := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
-			if node.Href != "" && safeURL(node.Href) == "" {
+			if node.Href != "" && weburl.Clean(node.Href) == "" {
 				t.Fatalf("unsafe link %q was emitted", node.Href)
 			}
 			pending = append(pending, node.Children...)

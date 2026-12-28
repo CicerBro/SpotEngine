@@ -16,10 +16,10 @@ SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL.
 ## Why SpotEngine?
 
 - **Browse by category.** Narrow down results by format, genre, language or platform. Switch to unread spots to see what's new since your last visit.
-- **Search titles and descriptions.** PostgreSQL handles full-text search and category filters. The browser and Newznab API use the same catalog.
+- **Search the catalog.** PostgreSQL handles title search and category filters. The browser and Newznab API use the same catalog.
 - **Start browsing during the first scan.** SpotEngine lists recent posts first and fills in descriptions, images and NZB links in the background.
 - **Share an installation.** Each user gets a separate API key, read history and optional two-factor authentication.
-- **Run it with Docker Compose.** One application image runs the website, scheduler and mail worker. PostgreSQL also handles the queue, sessions and cache.
+- **Run it with Docker Compose.** One application image runs the website, scheduler and queue worker. PostgreSQL also handles the queue, sessions and cache.
 
 ## Backfill performance
 
@@ -112,6 +112,8 @@ Check available categories at [`/api?t=caps`](http://localhost:8000/api?t=caps).
 | `details` | Read a spot's details |
 | `get` | Download its NZB |
 
+Searches match titles. They treat dots, hyphens, slashes and plus signs as spaces, so `The Daily Show` finds `The.Daily.Show.2026.12.27.1080p.WEB-DL`. Put words in quotes to match them in that order.
+
 External ID searches match identifiers found in the indexed posts. A title search can still find a release when the poster omitted an IMDb, TMDB or TVDB link.
 
 For movie searches, `imdbid=tt0133093` and `imdbid=0133093` match the same title. Keep all leading zeroes. SpotEngine requires at least seven digits and stores the full identifier as `imdb:tt0133093`.
@@ -120,7 +122,7 @@ For movie searches, `imdbid=tt0133093` and `imdbid=0133093` match the same title
 
 - Set `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL` to the public HTTPS address. The [nginx example](deploy/nginx.conf) proxies requests to port 8000. Set `TRUSTED_PROXIES` to the proxy address seen by SpotEngine. Keep API keys and password reset links out of access logs.
 - Choose a unique `POSTGRES_PASSWORD` before creating the database. Update `DATABASE_URL` for host commands. Compose connects to `db` internally. Set `COMPOSE_DATABASE_URL` explicitly if the password needs URL encoding or you use an external PostgreSQL 19 server.
-- For password reset emails, set `MAILTRAP_API_KEY` and a verified `MAIL_FROM_ADDRESS`. Outside production, set `MAILTRAP_SANDBOX_ID` as well. The mail worker delivers queued messages.
+- For password reset emails, set `MAILTRAP_API_KEY` and a verified `MAIL_FROM_ADDRESS`. Outside production, set `MAILTRAP_SANDBOX_ID` as well. The queue worker (the `mail` service) delivers queued messages.
 - To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler mail`.
 - Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly.
 
@@ -155,7 +157,7 @@ npm run build
 ./app
 ```
 
-Skip key generation and administrator creation on an existing installation. Run `./app schedule:work` and `./app queue:work` in separate terminals for background retrieval and email.
+Skip key generation and administrator creation on an existing installation. Run `./app schedule:work` and `./app queue:work` in separate terminals for background retrieval, email and admin cleanup.
 
 For development, `npm run dev` starts the web server, queue worker and Vite with live reload. Run the scheduler separately. Use `scripts/build.sh` to rebuild only the stripped Go executable.
 

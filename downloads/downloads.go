@@ -14,8 +14,10 @@ import (
 
 	"app/spotnet/media"
 	"app/spots"
+	"app/support/cooldown"
 	"app/support/usenet"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 )
 
@@ -38,13 +40,14 @@ type Config struct {
 const maxDecodes = 2
 
 type Service struct {
-	config     Config
-	cache      fileCache
-	pools      *usenet.Manager
-	enrich     func(context.Context, string) (spots.Spot, error)
-	decodes    chan struct{}
-	imageMu    sync.Mutex
-	imageTypes map[[sha256.Size]byte]string
+	config       Config
+	cache        fileCache
+	pools        *usenet.Manager
+	enrich       func(context.Context, string) (spots.Spot, error)
+	decodes      chan struct{}
+	failedImages *cooldown.Set
+	imageMu      sync.Mutex
+	imageTypes   map[[sha256.Size]byte]string
 }
 
 func New(config Config, pools *usenet.Manager, enrich func(context.Context, string) (spots.Spot, error)) *Service {
@@ -63,7 +66,7 @@ func New(config Config, pools *usenet.Manager, enrich func(context.Context, stri
 	return &Service{
 		config: config, cache: fileCache{root: config.Root}, pools: pools, enrich: enrich,
 		imageTypes: make(map[[sha256.Size]byte]string),
-		decodes:    make(chan struct{}, maxDecodes),
+		decodes:    make(chan struct{}, maxDecodes), failedImages: cooldown.New(5 * time.Minute),
 	}
 }
 
@@ -93,6 +96,10 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 	if err != nil {
 		return Image{}, err
 	}
+	now := date.Now(ctx)
+	if s.failedImages.Active(publicID, now) {
+		return Image{}, ErrUnavailable
+	}
 	source := s.source(usenet.Web)
 	defer source.close()
 
@@ -106,6 +113,9 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 		if errors.Is(err, ErrUnavailable) {
 			if visibility := s.checkVisible(ctx, spot, imageKind); visibility != nil {
 				return Image{}, visibility
+			}
+			if ctx.Err() == nil && !capacityError(err) {
+				s.failedImages.Start(publicID, now)
 			}
 		}
 		return Image{}, err

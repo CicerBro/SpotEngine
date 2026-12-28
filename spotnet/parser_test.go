@@ -192,10 +192,9 @@ func TestHEADMetadataLimits(t *testing.T) {
 	if utf8.RuneCountInString(spot.Title) != 500 || utf8.RuneCountInString(spot.Poster) != 255 || utf8.RuneCountInString(spot.Tag) != 255 || len(spot.Website) != 255 {
 		t.Fatalf("field lengths: title=%d poster=%d tag=%d website=%d", utf8.RuneCountInString(spot.Title), utf8.RuneCountInString(spot.Poster), utf8.RuneCountInString(spot.Tag), len(spot.Website))
 	}
-	for _, unsafe := range []string{"javascript:alert(1)", "//example.com/path", "data:text/html;base64,abc", "https://", "https://example.com/a b"} {
-		if safeWebsite(unsafe) != "" {
-			t.Errorf("retained unsafe website %q", unsafe)
-		}
+	spot, err = p.ParseHEAD(headLines("X-XML: <Posting><Title>x</Title><Description>" + strings.Repeat("é", maxDescriptionRunes+1) + "</Description><NZB><Segment>nzb@news</Segment></NZB></Posting>"))
+	if err != nil || utf8.RuneCountInString(spot.Description) != maxDescriptionRunes {
+		t.Fatalf("description length = %d, %v", utf8.RuneCountInString(spot.Description), err)
 	}
 }
 

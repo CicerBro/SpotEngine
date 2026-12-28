@@ -69,6 +69,55 @@ func Listen(t testing.TB, tlsConfig *tls.Config, scripts ...[]Step) string {
 	return listener.Addr().String()
 }
 
+// Serve answers every command from any number of clients. An empty reply
+// disconnects the client, which covers QUIT and providers that drop a connection.
+func Serve(t testing.TB, respond func(command string) string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clients sync.WaitGroup
+	var mu sync.Mutex
+	open := make(map[net.Conn]struct{})
+	clients.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			open[conn] = struct{}{}
+			mu.Unlock()
+			clients.Go(func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				reply := "200 Ready\r\n"
+				for reply != "" {
+					if _, err := io.WriteString(conn, reply); err != nil {
+						return
+					}
+					command, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					reply = respond(strings.TrimSuffix(command, "\r\n"))
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		mu.Lock()
+		for conn := range open {
+			_ = conn.Close()
+		}
+		mu.Unlock()
+		clients.Wait()
+	})
+	return listener.Addr().String()
+}
+
 func serve(t testing.TB, conn net.Conn, stop <-chan struct{}, script []Step) {
 	reader := bufio.NewReader(conn)
 	for _, step := range script {

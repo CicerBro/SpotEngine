@@ -52,6 +52,8 @@ Enrichment selects the next spots while the current HEAD requests are in flight.
 
 Workers claim spots after they connect. If some logins time out or the provider reports a connection limit, healthy workers keep fetching. After a five-second cooldown, enrichment probes up to four additional slots, even during a long batch. If attempts keep failing without gaining connections, it switches to one probe at a time and doubles the cooldown up to a minute. The batch summary counts provider quota refusals separately from timeouts. The pool stays within its current share of the provider limit. If all logins time out, the batch stays uncommitted and no spot consumes a retry. The command cancels outstanding logins once all work is assigned.
 
+If the provider fails partway through a batch, enrichment commits the spots it could settle and stops with an error. The other spots stay eligible and keep their retries. When a provider reports missing articles, enrichment also asks it for the 10 newest spots it has already enriched. Unless more than half of those are still there, SpotEngine treats the reply as an outage and keeps the affected spots. A new installation has nothing to compare with, so it treats 10 or more missing articles in one batch as an outage.
+
 An `AUTHINFO USER` or `AUTHINFO PASS` timeout means a connection stalled during provider login. Check other clients using the account and the provider’s connection limit. If this happens after a restart, try fewer connections with `NNTP_CONNECTIONS=20 ./app spot:enrich -v`. `NNTP_TIMEOUT` sets the timeout in seconds and defaults to 15.
 
 Press Ctrl+C once to stop `spot:enrich` or send `SIGTERM`. The command stops issuing HEAD requests, cancels pending logins and reads the replies already in flight, including prefetched headers. A database write already underway can finish. Uncommitted spots stay eligible. The command sends `QUIT` in parallel on each healthy connection and waits up to two seconds per provider for replies before releasing its lock. Wait for the shell prompt before restarting. The provider controls when slots become available.
@@ -81,7 +83,7 @@ An explicit command flag takes priority over an admin setting. **Reset to defaul
 | `DOWNLOAD_RETENTION_DAYS` | 90 | How long to keep download history |
 | `RUN_RETENTION_DAYS` | 90 | How long to keep finished retrieval and enrichment runs |
 
-The scheduler prunes expired files and history daily. Cached files can be fetched again while the provider still has the articles.
+The scheduler prunes expired files and history daily. A cleanup started from **Admin → Cleanup** runs on the queue worker, so `./app queue:work` or the Compose `mail` service must be running. Cached files can be fetched again while the provider still has the articles.
 
 ## Legacy signatures and moderation
 
@@ -89,7 +91,7 @@ SpotEngine uses [Spotweb's public keys](https://github.com/spotweb/spotweb/blob/
 
 Self-signed posts (key 7) require proof of work. The SHA-1 digest of the case-sensitive Message-ID including angle brackets must start with two zero bytes. A valid header signature can establish ownership for personal removals even when the XML signature fails. SpotEngine compares full public key fingerprints. A verified XML owner takes precedence, and only verified XML can grant an allowlist exception.
 
-**Authorized removals are permanent.** Legacy signatures carry a risk of forgery. Verification uses OpenSSL 3 or 4 on Linux or Homebrew OpenSSL on macOS. The Docker image includes OpenSSL. Unsupported signatures remain untrusted.
+**Authorized removals are permanent.** Legacy signatures carry a risk of forgery. Verification uses OpenSSL 3 or 4 on Linux or Homebrew OpenSSL on macOS. The Docker image includes OpenSSL. Unsupported signatures remain untrusted. If SpotEngine cannot load OpenSSL, it refuses to start. To run without it, set `SPOTNET_MODERATOR_KEYS=none` and `SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES=false`.
 
 | Setting | Default | Effect |
 | --- | --- | --- |

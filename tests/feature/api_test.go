@@ -191,6 +191,24 @@ func TestNewznabSpecializedSearches(t *testing.T) {
 		t.Fatalf("unexpected season results %+v", season.Channel)
 	}
 
+	earlier := addNewznabSpot(t, client, "Evening News 2026-12-26", "01", []string{"01z01", "01a09"}, nil, 7)
+	daily := addNewznabSpot(t, client, "Evening.News.2026.12.27.1080p.WEB-DL", "01", []string{"01z01", "01a09"}, nil, 8)
+	dutchDaily := addNewznabSpot(t, client, "Evening News 27-12-2026", "01", []string{"01z01", "01a09"}, nil, 9)
+	for ep, want := range map[string][]string{
+		"12/27": {daily.publicID, dutchDaily.publicID}, "12/25": {}, "": {earlier.publicID, daily.publicID, dutchDaily.publicID},
+	} {
+		result := readNewznabFeed(t, client.Get(newznabURL("tvsearch", user.APIKey, url.Values{
+			"q": {"Evening News"}, "season": {"2026"}, "ep": {ep},
+		})).AssertOK())
+		got := []string{}
+		for _, item := range result.Channel.Items {
+			got = append(got, item.GUID.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("daily results for %s = %v, want %v", ep, got, want)
+		}
+	}
+
 	feed := readNewznabFeed(t, client.Get(newznabURL("movie", user.APIKey, url.Values{"cat": {"5040"}})).AssertOK())
 	if feed.Channel.Page.Total != 0 || len(feed.Channel.Items) != 0 {
 		t.Fatalf("movie search with a TV subcategory returned %+v", feed.Channel)

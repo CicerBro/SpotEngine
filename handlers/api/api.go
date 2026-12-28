@@ -4,12 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strings"
 
 	"go.laravel.com/config"
 	"go.laravel.com/web"
 
-	"app/downloads"
 	"app/models"
 	"app/newznab"
 	"app/search"
@@ -46,7 +44,7 @@ func Index(r *web.Request) *web.Response {
 	case newznab.Details:
 		return details(r, user, params.ID)
 	case newznab.Get:
-		return download(r, user, params.ID)
+		return services.From(r).Downloads.Respond(r, params.ID, user.ID)
 	default:
 		return findSpots(r, user, action, params)
 	}
@@ -59,7 +57,6 @@ func findSpots(r *web.Request, user *models.User, action newznab.Action, params 
 	}
 	page, err := search.Offset(r, search.Criteria{
 		Text:              options.Text,
-		Field:             search.Field(options.Field),
 		AdditionalText:    options.AdditionalText,
 		TextVariants:      options.TextVariants,
 		NewznabRoot:       options.CategoryRoot,
@@ -81,22 +78,6 @@ func details(r *web.Request, user *models.User, publicID string) *web.Response {
 		return web.Fail(err)
 	}
 	return rss(r, user, []search.Item{spot.Item}, 0, 1)
-}
-
-func download(r *web.Request, user *models.User, publicID string) *web.Response {
-	encoding := strings.Join(r.Header.Values("Accept-Encoding"), ",")
-	delivery, err := services.From(r).Downloads.Download(r, publicID, user.ID, encoding)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return missingSpot()
-	case errors.Is(err, downloads.ErrNotAcceptable):
-		return apiError(http.StatusNotAcceptable, 900, "No acceptable NZB encoding")
-	case errors.Is(err, downloads.ErrUnavailable):
-		return apiError(http.StatusServiceUnavailable, 900, "NZB temporarily unavailable")
-	case err != nil:
-		return web.Fail(err)
-	}
-	return delivery.Response()
 }
 
 func rss(r *web.Request, user *models.User, spots []search.Item, offset int, total int64) *web.Response {
@@ -129,6 +110,8 @@ func RenderError(r *web.Request, err error) *web.Response {
 		return apiError(status, 500, "API rate limit exceeded")
 	case http.StatusBadRequest:
 		return apiError(status, 201, "Incorrect parameter")
+	case http.StatusServiceUnavailable:
+		return apiError(status, 900, "Temporarily unavailable")
 	default:
 		if status >= http.StatusInternalServerError {
 			return apiError(status, 900, "Internal server error")

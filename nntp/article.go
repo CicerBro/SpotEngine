@@ -67,12 +67,8 @@ func (c *Conn) Ping(ctx context.Context) error {
 	return nil
 }
 
-func (c *Conn) XOver(ctx context.Context, first, last int64) ([][]byte, error) {
-	return c.XOverPart(ctx, first, last, 1)
-}
-
-// XOverPart shares the overview buffer budget across concurrent ranges.
-func (c *Conn) XOverPart(ctx context.Context, first, last int64, parts int) ([][]byte, error) {
+// XOver shares the overview buffer budget across concurrent ranges.
+func (c *Conn) XOver(ctx context.Context, first, last int64, parts int) ([][]byte, error) {
 	if first < 1 || last < first || parts < 1 {
 		return nil, errors.New("invalid NNTP overview range")
 	}
@@ -105,63 +101,12 @@ func (c *Conn) XOverPart(ctx context.Context, first, last int64, parts int) ([][
 	return lines, nil
 }
 
-func (c *Conn) Head(ctx context.Context, messageID string) ([][]byte, error) {
-	return c.head(ctx, HeadRequest{MessageID: messageID})
-}
-
-func (c *Conn) HeadNumber(ctx context.Context, article int64) ([][]byte, error) {
-	return c.head(ctx, HeadRequest{Number: article})
-}
-
-func (c *Conn) head(ctx context.Context, request HeadRequest) ([][]byte, error) {
-	target, err := prepareHead(request)
-	if err != nil {
-		return nil, err
-	}
-	finish, err := c.start(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer finish()
-	status, _, err := c.command(ctx, target.command, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	if status.code != 221 {
-		return nil, c.unexpected(ctx, "HEAD", status, target.missingCode())
-	}
-	identity, lines, err := c.readHead(ctx, status)
-	if err != nil {
-		return nil, err
-	}
-	if !target.accepts(identity) {
-		return nil, c.unsafe(ctx, "HEAD", fmt.Errorf("%w: reply identifies a different article", ErrProtocol))
-	}
-	return lines, nil
-}
-
-func (c *Conn) Body(ctx context.Context, messageID string) ([][]byte, error) {
-	var lines [][]byte
-	err := c.body(ctx, messageID, false, func(line []byte) error {
-		lines = append(lines, line)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return lines, nil
-}
-
 // BodyEach delivers complete dot-unstuffed lines without CRLF. On a failed
 // response, callers must discard any results accumulated by consume.
 func (c *Conn) BodyEach(ctx context.Context, messageID string, consume func([]byte) error) error {
 	if consume == nil {
 		return errors.New("NNTP body consumer is required")
 	}
-	return c.body(ctx, messageID, true, consume)
-}
-
-func (c *Conn) body(ctx context.Context, messageID string, streaming bool, consume func([]byte) error) error {
 	id, err := formattedMessageID(messageID)
 	if err != nil {
 		return err
@@ -185,9 +130,7 @@ func (c *Conn) body(ctx context.Context, messageID string, streaming bool, consu
 	if identity.messageID != "" && identity.messageID != id {
 		return c.unsafe(ctx, "BODY", fmt.Errorf("%w: reply identifies a different article", ErrProtocol))
 	}
-	if streaming {
-		consume = c.outsideReadBudget(ctx, deadline, consume)
-	}
+	consume = c.outsideReadBudget(ctx, deadline, consume)
 	return c.readText(ctx, "BODY", status, c.cfg.Limits.BodyBytes, consume)
 }
 

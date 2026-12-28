@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -188,7 +187,7 @@ func checkSource(users []sourceUser) []Conflict {
 	seenEmails := make(map[string]int64, len(users))
 	seenKeys := make(map[string]int64, len(users))
 	for _, user := range users {
-		if !validName(user.username, 255) {
+		if !identity.ValidName(user.username, 255) {
 			conflicts = append(conflicts, Conflict{user.id, "username", "missing or invalid"})
 		} else if previous, exists := seenNames[user.username]; exists {
 			conflicts = append(conflicts, duplicate(user.id, "username", previous))
@@ -196,7 +195,7 @@ func checkSource(users []sourceUser) []Conflict {
 			seenNames[user.username] = user.id
 		}
 		// Spotweb stores each name component in a separate 128-character column.
-		if !validName(user.displayName, 128+1+128) {
+		if !identity.ValidName(user.displayName, 128+1+128) {
 			conflicts = append(conflicts, Conflict{user.id, "display name", "missing or invalid"})
 		}
 		if !identity.ValidEmail(user.email) {
@@ -215,10 +214,6 @@ func checkSource(users []sourceUser) []Conflict {
 		}
 	}
 	return conflicts
-}
-
-func validName(value string, limit int) bool {
-	return value != "" && utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
 func validText(value string) bool {

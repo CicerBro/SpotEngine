@@ -2,17 +2,23 @@ package feature_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/queuetest"
 
+	"app/actions"
 	"app/database/factories"
+	"app/jobs"
 	"app/models"
 	"app/tests"
 )
@@ -73,6 +79,30 @@ func TestAdminUserSearchCreateAndDelete(t *testing.T) {
 	}
 	client.Delete(fmt.Sprintf("/admin/users/%d", created.ID)).AssertRedirectToRoute("admin.users")
 	client.AssertDatabaseMissing("users", db.Values{"id": created.ID})
+}
+
+func TestDeletingAnAdministratorNeedsAPasswordAndLeavesARecord(t *testing.T) {
+	client := tests.New(t)
+	operator := client.Create(factories.User.State(factories.Admin))
+	target := client.Create(factories.User.State(factories.Admin))
+	path := fmt.Sprintf("/admin/users/%d", target.ID)
+	client = client.ActingAs(&operator)
+
+	client.Delete(path).AssertRedirectToRoute("password.confirm")
+	client.AssertDatabaseHas("users", db.Values{"id": target.ID}).AssertDatabaseEmpty("account_security_events")
+	client.PasswordConfirmed().Travel(16 * time.Minute).Delete(path).AssertRedirectToRoute("password.confirm")
+
+	client.PasswordConfirmed().Delete(path).AssertRedirectToRoute("admin.users")
+	client.AssertDatabaseMissing("users", db.Values{"id": target.ID}).
+		AssertDatabaseHas("account_security_events", db.Values{
+			"actor_id": operator.ID, "target_id": target.ID, "action": "admin_deleted", "outcome": "succeeded",
+			"reason": "Deleted administrator " + target.Username,
+		})
+
+	err := actions.DeleteUser(client.Context(), actions.UserDeletion{TargetID: operator.ID, ActorID: target.ID, AllowAdmin: true})
+	if !errors.Is(err, actions.ErrActorNotAdmin) {
+		t.Fatalf("a deleted administrator could still delete the other one: %v", err)
+	}
 }
 
 func TestAdminRotatesAPIKeyAndReceivesNewKeyWithoutPasswordPrompt(t *testing.T) {
@@ -181,7 +211,7 @@ func TestAdminDashboardShowsProviderOutageAndRedactedOperationalMetrics(t *testi
 		AssertProp("dashboard.recent_runs.1.rejection_reasons.malformed_xml", 1).
 		AssertPropCount("dashboard.enrichment", 2).
 		AssertProp("dashboard.reasons.0.reason", "missing_article").AssertProp("dashboard.reasons.0.count", 2).
-		AssertProp("dashboard.failed_mail", 1).AssertProp("dashboard.download_errors", 3)
+		AssertProp("dashboard.failed_jobs", 2).AssertProp("dashboard.download_errors", 3)
 	if got := page.Prop[time.Time]("dashboard.providers.0.last_success"); !got.Equal(lastSuccess) {
 		t.Fatalf("last success = %v, want %v", got, lastSuccess)
 	}
@@ -230,6 +260,56 @@ func TestAdminCleanupUsesIndependentRetentionAndKeepsModeration(t *testing.T) {
 	response.AssertInertia("admin/moderation").AssertProp("decisions.0.command_message_id", "mod@admin.test").
 		AssertProp("decisions.0.disposition", "applied")
 	response.AssertDontSee("fingerprint-not-exposed")
+}
+
+func TestAdminCleanupRunsInTheQueue(t *testing.T) {
+	client := tests.New(t)
+	operator := client.Create(factories.User.State(factories.Admin))
+	client = client.ActingAs(&operator)
+	client.FreezeSecond()
+	queued := queuetest.New(client)
+
+	client.Post("/admin/cleanup", url.Values{"scope": {"unknown"}}).AssertInvalid("scope")
+	queued.AssertNothingPushed()
+	form := url.Values{"scope": {"spots"}, "days": {"30"}, "confirmed": {"true"}}
+	client.Post("/admin/cleanup", form).AssertRedirectToRoute("admin.cleanup")
+	client.Post("/admin/cleanup", form).AssertRedirectToRoute("admin.cleanup")
+	client.Post("/admin/cleanup", url.Values{"scope": {"files"}}).AssertRedirectToRoute("admin.cleanup")
+
+	queued.AssertPushedTimes[jobs.Cleanup](2)
+	cutoff := date.Now(client.Context()).AddDate(0, 0, -30)
+	queued.AssertPushed(func(job queuetest.Job[jobs.Cleanup]) bool {
+		return job.Job.Scope == jobs.CleanupSpots && job.Job.SpotsBefore.Equal(cutoff)
+	})
+	client.Attempt(jobs.Cleanup{Scope: jobs.CleanupSpots}).AssertFailed()
+}
+
+func TestSpotCleanupContinuesWhenACachedFileCannotBeRemoved(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	now := date.Now(ctx)
+	catalogSpot(t, ctx, "Old-one", "", now.AddDate(0, 0, -40), "01", nil)
+	catalogSpot(t, ctx, "Old-two", "", now.AddDate(0, 0, -41), "01", nil)
+	count, err := actions.DeleteOldSpots(ctx, now.AddDate(0, 0, -30), func(string) error { return errors.New("disk error") })
+	if err != nil || count != 2 {
+		t.Fatalf("cleanup = %d, %v", count, err)
+	}
+	client.AssertDatabaseEmpty("spots")
+}
+
+func TestPagesOnlyRunScriptsWithTheirNonce(t *testing.T) {
+	client := tests.New(t)
+	response := client.Get("/login").AssertOK()
+	policy := response.Header.Get("Content-Security-Policy")
+	_, rest, _ := strings.Cut(policy, "'nonce-")
+	nonce, _, _ := strings.Cut(rest, "'")
+	if nonce == "" || !strings.Contains(policy, "'strict-dynamic'") || strings.Contains(policy, "unsafe-inline") {
+		t.Fatalf("unexpected policy %q", policy)
+	}
+	response.AssertSee(`<script nonce="` + nonce + `">`)
+	if client.Get("/login").Header.Get("Content-Security-Policy") == policy {
+		t.Fatal("two responses shared a nonce")
+	}
 }
 
 func adminSQL(t *testing.T, ctx context.Context, query string, args ...any) {

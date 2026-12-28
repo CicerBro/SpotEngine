@@ -49,7 +49,7 @@ export default function Cleanup({ nzb_days, image_days, download_days, run_days 
     return (
         <AdminLayout
             title="Retention cleanup"
-            description="Run scheduled maintenance tasks on demand or permanently prune older catalog spots."
+            description="Queue scheduled maintenance on demand or permanently prune older catalog spots."
         >
             <div className="grid gap-4 md:grid-cols-3">
                 {scheduled.map(({ scope, title, description, icon: Icon }) => (
@@ -92,7 +92,7 @@ export default function Cleanup({ nzb_days, image_days, download_days, run_days 
                                             aria-label={`Run cleanup for ${title.toLowerCase()}`}
                                             disabled={processing}
                                         >
-                                            {processing ? 'Pruning…' : 'Run cleanup'}
+                                            {processing ? 'Queuing…' : 'Run cleanup'}
                                         </button>
                                     </div>
                                 </>
@@ -164,7 +164,7 @@ export default function Cleanup({ nzb_days, image_days, download_days, run_days 
                                     Deleted spots cannot be restored without re-retrieving from Usenet.
                                 </span>
                                 <button className="btn btn-danger" type="submit" disabled={processing}>
-                                    {processing ? 'Deleting…' : 'Delete spots'}
+                                    {processing ? 'Queuing…' : 'Delete spots'}
                                 </button>
                             </div>
                         </>

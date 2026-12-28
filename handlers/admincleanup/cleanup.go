@@ -1,23 +1,22 @@
 package admincleanup
 
 import (
-	"fmt"
-
 	"go.laravel.com/date"
 	"go.laravel.com/inertia"
+	"go.laravel.com/queue"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/actions"
+	"app/jobs"
 	"app/services"
 	"app/support/settings"
 )
 
 type cleanupForm struct {
-	Scope     string `json:"scope"`
-	Days      int    `json:"days"`
-	Confirmed bool   `json:"confirmed"`
+	Scope     jobs.CleanupScope `json:"scope"`
+	Days      int               `json:"days"`
+	Confirmed bool              `json:"confirmed"`
 }
 
 func (f *cleanupForm) Rules() validation.Rules {
@@ -43,42 +42,27 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	svc := services.From(r)
-	var notice string
+	job := jobs.Cleanup{Scope: form.Scope}
 	switch form.Scope {
-	case "files":
-		result, err := svc.Downloads.PruneCache(r)
-		if err != nil {
-			return web.Fail(err)
-		}
-		notice = fmt.Sprintf("Removed %d NZB cache files and %d image cache files.", result.NZB, result.Images)
-	case "downloads":
-		count, err := svc.Downloads.PruneHistory(r)
-		if err != nil {
-			return web.Fail(err)
-		}
-		notice = fmt.Sprintf("Removed %d expired download history records.", count)
-	case "runs":
-		count, err := svc.Retrieval.PruneRuns(r)
-		if err != nil {
-			return web.Fail(err)
-		}
-		notice = fmt.Sprintf("Removed %d expired run history records.", count)
-	case "spots":
+	case jobs.CleanupFiles, jobs.CleanupDownloads, jobs.CleanupRuns:
+	case jobs.CleanupSpots:
 		if form.Days < 1 || form.Days > 36500 {
 			return web.Invalid("days", "Enter a retention period between 1 and 36500 days.")
 		}
 		if !form.Confirmed {
 			return web.Invalid("confirmed", "Confirm that you want to delete these spots from the catalog.")
 		}
-		cutoff := date.Now(r).UTC().AddDate(0, 0, -form.Days)
-		count, err := actions.DeleteOldSpots(r, cutoff, svc.Downloads.Evict)
-		if err != nil {
-			return web.Fail(err)
-		}
-		notice = fmt.Sprintf("Removed %d spots older than %d days.", count, form.Days)
+		job.SpotsBefore = date.Now(r).UTC().AddDate(0, 0, -form.Days)
 	default:
 		return web.Invalid("scope", "Choose a retention cleanup operation.")
+	}
+	id, err := queue.Dispatch(r, job)
+	if err != nil {
+		return web.Fail(err)
+	}
+	notice := "Cleanup queued. It runs in the background."
+	if id == "" {
+		notice = "This cleanup is already queued or running. Try again when it finishes."
 	}
 	inertia.Flash(r, "admin_notice", notice)
 	return web.RedirectRoute("admin.cleanup")

@@ -100,6 +100,16 @@ func spotnetParser(env *config.Env) spotnet.Parser {
 	}
 }
 
+// CheckSignatureSupport refuses to start without OpenSSL when the settings rely
+// on it. Removals and poster ownership would otherwise stop working silently.
+func CheckSignatureSupport(env *config.Env, available bool) error {
+	if available || !spotnetParser(env).NeedsLegacyVerification() {
+		return nil
+	}
+	return errors.New("SpotEngine needs OpenSSL 3 or 4 (libcrypto) to verify Team ONG and older poster signatures: " +
+		"install it, or set SPOTNET_MODERATOR_KEYS=none and SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES=false to run without them")
+}
+
 func parsePipelineDepth(value string) (int, error) {
 	if value == "auto" {
 		return 0, nil

@@ -2,6 +2,7 @@ package nntp_test
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"context"
@@ -43,6 +44,12 @@ func connect(t *testing.T, cfg nntp.Config, steps ...nntptest.Step) *nntp.Conn {
 	return conn
 }
 
+func head(t *testing.T, conn *nntp.Conn, request nntp.HeadRequest) ([][]byte, error) {
+	t.Helper()
+	results, err := conn.HeadBatch(t.Context(), []nntp.HeadRequest{request})
+	return results[0].Lines, cmp.Or(err, results[0].Err)
+}
+
 func TestGroupOverviewAndBinaryBody(t *testing.T) {
 	conn := connect(t, nntp.Config{},
 		reply("GROUP alt.test", "211 71 42 150 alt.test\r\n"),
@@ -56,14 +63,18 @@ func TestGroupOverviewAndBinaryBody(t *testing.T) {
 	if err != nil || group != (nntp.Group{Count: 71, First: 42, Last: 150, Name: "alt.test"}) {
 		t.Fatalf("group=%+v err=%v", group, err)
 	}
-	overview, err := conn.XOver(ctx, 42, 43)
+	overview, err := conn.XOver(ctx, 42, 43, 1)
 	if err != nil || len(overview) != 1 || string(overview[0]) != "42\tsubject\tauthor\tdate\t<spot@test>" {
 		t.Fatalf("overview=%q err=%v", overview, err)
 	}
-	if empty, err := conn.XOver(ctx, 44, 46); err != nil || len(empty) != 0 {
+	if empty, err := conn.XOver(ctx, 44, 46, 1); err != nil || len(empty) != 0 {
 		t.Fatalf("empty overview=%q err=%v", empty, err)
 	}
-	lines, err := conn.Body(ctx, "<spot@test>")
+	var lines [][]byte
+	err = conn.BodyEach(ctx, "<spot@test>", func(line []byte) error {
+		lines = append(lines, bytes.Clone(line))
+		return nil
+	})
 	if err != nil || len(lines) != 2 || !bytes.Equal(lines[0], []byte{'.', 0x00, 0xff}) || len(lines[1]) != 0 {
 		t.Fatalf("body=%q err=%v", lines, err)
 	}
@@ -78,15 +89,14 @@ func TestMissingStatusMustMatchTheRequestType(t *testing.T) {
 		reply("HEAD 42", "423 article number missing\r\n"),
 		reply("HEAD 43", "430 unexpected message ID status\r\n"),
 	)
-	if _, err := conn.Head(t.Context(), "missing@test"); !errors.Is(err, nntp.ErrMissing) || !conn.Usable() {
+	if _, err := head(t, conn, nntp.HeadRequest{MessageID: "missing@test"}); !errors.Is(err, nntp.ErrMissing) || !conn.Usable() {
 		t.Fatalf("missing ID err=%v usable=%v", err, conn.Usable())
 	}
-	if _, err := conn.HeadNumber(t.Context(), 42); !errors.Is(err, nntp.ErrMissing) || !conn.Usable() {
+	if _, err := head(t, conn, nntp.HeadRequest{Number: 42}); !errors.Is(err, nntp.ErrMissing) || !conn.Usable() {
 		t.Fatalf("missing number err=%v usable=%v", err, conn.Usable())
 	}
-	_, err := conn.HeadNumber(t.Context(), 43)
-	var status *nntp.StatusError
-	if !errors.As(err, &status) || status.Code != 430 || errors.Is(err, nntp.ErrMissing) || conn.Usable() {
+	_, err := head(t, conn, nntp.HeadRequest{Number: 43})
+	if !errors.Is(err, nntp.ErrProtocol) || errors.Is(err, nntp.ErrMissing) || conn.Usable() {
 		t.Fatalf("wrong status err=%v usable=%v", err, conn.Usable())
 	}
 }
@@ -212,7 +222,7 @@ func TestFramingFailureDiscardsPartialOverview(t *testing.T) {
 				script = append(script, nntptest.Step{Wait: make(chan struct{})})
 			}
 			conn := connect(t, nntp.Config{Limits: tt.limits}, script...)
-			lines, err := conn.XOver(t.Context(), 1, 3)
+			lines, err := conn.XOver(t.Context(), 1, 3, 1)
 			if lines != nil || !errors.Is(err, tt.want) || conn.Usable() {
 				t.Fatalf("overview=%q error=%v usable=%v", lines, err, conn.Usable())
 			}
@@ -246,7 +256,7 @@ func TestPipelineMatchesReorderedRepliesAndPreservesFollowingFrames(t *testing.T
 		!errors.Is(results[1].Err, nntp.ErrMissing) || len(results[2].Lines) != 1 || string(results[2].Lines[0]) != "Subject: third" {
 		t.Fatalf("unexpected HEAD results %+v", results)
 	}
-	if next, err := conn.Head(t.Context(), "next@test"); err != nil || len(next) != 1 || string(next[0]) != "Subject: next" {
+	if next, err := head(t, conn, nntp.HeadRequest{MessageID: "next@test"}); err != nil || len(next) != 1 || string(next[0]) != "Subject: next" {
 		t.Fatalf("following reply=%q error=%v", next, err)
 	}
 }
@@ -388,7 +398,7 @@ func TestCompressedInputAndExpansionBudgets(t *testing.T) {
 						reply("XFEATURE COMPRESS GZIP", "290 compression enabled\r\n"),
 						reply("HEAD <test@fixture>", "221 0 <test@fixture> COMPRESS=GZIP\r\n"+tt.wire+".\r\n"),
 					)
-					lines, err := conn.Head(t.Context(), "test@fixture")
+					lines, err := head(t, conn, nntp.HeadRequest{MessageID: "test@fixture"})
 					if tt.want == nil {
 						if err != nil || len(lines) != 2 || !conn.Usable() {
 							t.Fatalf("lines=%q err=%v usable=%v", lines, err, conn.Usable())
@@ -409,7 +419,7 @@ func TestCompressedFrameCanEndTheLastLine(t *testing.T) {
 		reply("XFEATURE COMPRESS GZIP", "290 compression enabled\r\n"),
 		reply("HEAD <test@fixture>", "221 COMPRESS=GZIP\r\n"+wire+".\r\n"),
 	)
-	lines, err := conn.Head(t.Context(), "test@fixture")
+	lines, err := head(t, conn, nntp.HeadRequest{MessageID: "test@fixture"})
 	if err != nil || len(lines) != 1 || string(lines[0]) != payload {
 		t.Fatalf("lines=%q err=%v", lines, err)
 	}
@@ -423,7 +433,7 @@ func TestCompressedOverviewWithWrappedMarkerPreservesNextReply(t *testing.T) {
 			reply("XOVER 1-1", "224 Overview [COMPRESS=GZIP]\r\n"+wire+"\r\n.\r\n"),
 			reply("DATE", "111 20261228120000\r\n"),
 		)
-		lines, err := conn.XOver(t.Context(), 1, 1)
+		lines, err := conn.XOver(t.Context(), 1, 1, 1)
 		if err != nil || len(lines) != 1 || string(lines[0]) != "1\tOverview" {
 			t.Fatalf("%s overview = %q, %v", codec, lines, err)
 		}
@@ -436,11 +446,11 @@ func TestCompressedOverviewWithWrappedMarkerPreservesNextReply(t *testing.T) {
 func TestParallelOverviewLimitsEachPartBeforeBuffering(t *testing.T) {
 	conn := connect(t, nntp.Config{Limits: nntp.Limits{OverviewBytes: 16}},
 		reply("XOVER 1-2", "224 Overview\r\n1234567\r\n.\r\n"))
-	if rows, err := conn.XOverPart(t.Context(), 1, 2, 2); !errors.Is(err, nntp.ErrLimit) || rows != nil || conn.Usable() {
+	if rows, err := conn.XOver(t.Context(), 1, 2, 2); !errors.Is(err, nntp.ErrLimit) || rows != nil || conn.Usable() {
 		t.Fatalf("oversized part = %q, %v", rows, err)
 	}
 	conn = connect(t, nntp.Config{}, reply("XOVER 1-1", "224 Overview\r\n1\r\n2\r\n.\r\n"))
-	if rows, err := conn.XOverPart(t.Context(), 1, 1, 2); !errors.Is(err, nntp.ErrProtocol) || rows != nil || conn.Usable() {
+	if rows, err := conn.XOver(t.Context(), 1, 1, 2); !errors.Is(err, nntp.ErrProtocol) || rows != nil || conn.Usable() {
 		t.Fatalf("too many rows = %q, %v", rows, err)
 	}
 }
@@ -458,7 +468,7 @@ func TestHighlyCompressedOutputExceedsExpansionLimit(t *testing.T) {
 		reply("XFEATURE COMPRESS GZIP", "290 compression enabled\r\n"),
 		reply("HEAD <test@fixture>", "221 0 <test@fixture> COMPRESS=GZIP\r\n"+compressed.String()+".\r\n"),
 	)
-	lines, err := conn.Head(t.Context(), "test@fixture")
+	lines, err := head(t, conn, nntp.HeadRequest{MessageID: "test@fixture"})
 	if !errors.Is(err, nntp.ErrLimit) || lines != nil || conn.Usable() {
 		t.Fatalf("lines=%q err=%v usable=%v", lines, err, conn.Usable())
 	}

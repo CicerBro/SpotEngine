@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 )
 
@@ -110,6 +111,39 @@ type Candidates struct {
 	ModerationOnly bool
 }
 
+// CountEligible keeps each state on its partial index. Only a moderation run
+// has to look up the rows themselves.
+func CountEligible(ctx context.Context, q Queryer, failed, moderationOnly bool, now time.Time) (ready, due int64, err error) {
+	scope := ""
+	if moderationOnly {
+		scope = " AND message_id IN (SELECT target_message_id FROM spot_moderations WHERE disposition = 'pending')"
+	}
+	err = q.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM spots WHERE enrichment_state = 'pending'`+scope+`) +
+		CASE WHEN $1 THEN (SELECT count(*) FROM spots WHERE enrichment_state = 'failed'`+scope+`) ELSE 0 END,
+		(SELECT count(*) FROM spots WHERE enrichment_state = 'retryable' AND enrich_after <= $2`+scope+`)`,
+		failed, now).Scan(&ready, &due)
+	return ready, due, err
+}
+
+func NewestEnriched(ctx context.Context, q Queryer, limit int) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT message_id FROM spots WHERE enrichment_state = 'enriched'
+		ORDER BY spot_posted_at DESC, id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func EnrichmentCandidates(ctx context.Context, q Queryer, candidates Candidates) ([]Spot, error) {
 	if candidates.Now.IsZero() {
 		candidates.Now = time.Now()
@@ -170,12 +204,13 @@ func EnrichmentCandidates(ctx context.Context, q Queryer, candidates Candidates)
 	return results, rows.Err()
 }
 
-func MarkAllRead(ctx context.Context, userID int64) (*time.Time, error) {
-	var watermark *time.Time
-	err := db.From(ctx).QueryRowContext(ctx, `UPDATE users
-		SET read_watermark = GREATEST(read_watermark, (SELECT max(spot_posted_at) FROM spots))
-		WHERE id = $1 RETURNING read_watermark`, userID).Scan(&watermark)
-	return watermark, err
+// MarkAllRead ignores posting dates in the future. They would also mark the
+// spots that arrive in the meantime as read.
+func MarkAllRead(ctx context.Context, userID int64) error {
+	_, err := db.From(ctx).ExecContext(ctx, `UPDATE users
+		SET read_watermark = GREATEST(read_watermark, (SELECT max(spot_posted_at) FROM spots WHERE spot_posted_at <= $2))
+		WHERE id = $1`, userID, date.Now(ctx))
+	return err
 }
 
 func scanSpot(row interface{ Scan(...any) error }) (Spot, error) {

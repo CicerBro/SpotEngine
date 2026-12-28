@@ -60,7 +60,7 @@ services:
 
     mail:
         <<: *app
-        command: ['queue:work']
+        command: ['queue:work', '--concurrency=2']
         stop_grace_period: 30s
 
 volumes:

@@ -27,16 +27,23 @@ import (
 	"app/resources"
 	"app/routes"
 	"app/services"
+	"app/spotnet"
 	"app/support/identity"
+	"app/support/security"
 )
 
 func Options() laravel.Options {
 	var proxies []string
+	var signatureError error
 	return laravel.Options{
 		Configure: func(cfg *config.Config, env *config.Env) {
 			proxies = env.List("TRUSTED_PROXIES")
+			signatureError = services.CheckSignatureSupport(env, spotnet.LegacyVerificationAvailable())
 		},
 		Register: func(app *laravel.Registrar) error {
+			if signatureError != nil {
+				return signatureError
+			}
 			cfg := app.Config()
 			if cfg.Hashing.Driver != hash.Argon2id {
 				return errors.New("SpotEngine requires HASH_DRIVER=argon2id")
@@ -60,6 +67,7 @@ func Options() laravel.Options {
 		},
 		Users: []laravel.UserProvider{laravel.Users[models.User](identity.UserProvider{})},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Global.Append(security.ContentSecurityPolicy{})
 			m.TrustedProxies = proxies
 			m.TrustedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto"}
 			if cfg.App.Env == config.Production {

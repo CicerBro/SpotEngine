@@ -30,7 +30,6 @@ export interface CategoryRoot {
 
 export interface Filters {
     q: string;
-    search_in: 'title' | 'description' | 'both';
     cat: string;
     subcat: string[];
     new: boolean;
@@ -44,7 +43,6 @@ export const catalogVisit = { only: ['filters', 'unread_count'], reset: ['spots'
 export function catalogUrl(filters: Partial<Filters> = {}, path = '/') {
     const params = new URLSearchParams();
     if (filters.q) params.set('q', filters.q);
-    if (filters.search_in && filters.search_in !== 'title') params.set('search_in', filters.search_in);
     if (filters.cat) params.set('cat', filters.cat);
     for (const code of filters.subcat ?? []) params.append('subcat[]', code);
     if (filters.new) params.set('new', '1');
