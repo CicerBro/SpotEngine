@@ -2,11 +2,78 @@
 
 For installation and the first scan, see the [README](README.md#install-with-docker-compose).
 
+- [Spot retrieval](#spot-retrieval)
+- [Admin settings](#admin-settings)
 - [Legacy signatures and moderation](#legacy-signatures-and-moderation)
   - [Moderation decisions](#moderation-decisions)
   - [Five-day limit](#five-day-limit)
   - [Recheck late global commands](#recheck-late-global-commands)
   - [Replay moderation](#replay-moderation)
+
+## Spot retrieval
+
+To index older posts, run a backfill. Each run resumes where the last one stopped.
+
+```sh
+docker compose exec http ./app spot:retrieve --backfill --initial-scan --limit=100000
+```
+
+Keep `--initial-scan` for a fast overview scan. Omit it to fetch full headers during retrieval. If you want to fill in missing details immediately, run `docker compose exec http ./app spot:enrich`.
+
+### Enrichment
+
+Manual `spot:enrich` runs continue until there are no eligible spots left. Use `--limit=5000` to stop after 5,000 attempts, or `--batch-size=500` to control how many spots commit at a time. The scheduler uses `spot:enrich --scheduled` to apply the configured enrichment limit. Both modes respect the due retry quota and skip exhausted retries unless you pass `--retry-failed`.
+
+### Progress and logs
+
+In a terminal, `spot:retrieve` shows the current article range and `spot:enrich` shows the batch's position in the run. Both advance the processed count after each batch commits. The average speed and ETA appear after the first commit. The ETA covers the current run, including any `--limit`. Enrichment estimates the remaining queue from pending spots and due retries at startup, plus failed spots if you pass `--retry-failed`.
+
+Add `-v` for progress and timing details per committed batch. Retrieval reports GROUP checks, setup time, XOVER, processing and database writes. Enrichment reports candidate selection, primary HEAD requests (including connection setup), processing (including fallback requests) and database writes. These timings overlap. Both commands calculate speed from elapsed time and committed work.
+
+Forward lag counts new articles. Even with zero lag, the provider may have older history. The backfill count includes all remaining article numbers down to the provider's oldest available number, including gaps.
+
+While waiting for the first batch of headers or for new connections, enrichment shows the number of open and opening connections and the HEAD requests completed in full chunks. With `-v` these updates appear in logs every two seconds. Use `-vv` for updates during later HEAD batches too. Only committed spots count toward the overall speed and ETA.
+
+### Connections and batch sizes
+
+Both commands show the current NNTP connection limit and report changes as other commands start or stop. With 20 connections and four reserved for web requests, one background command can use up to 16. Two active background commands get eight each. Retrieval checks the group across the pool, splits each batch into non-overlapping XOVER ranges and fetches them in parallel. The checkpoint advances only after the whole batch commits. Enrichment distributes HEAD requests across the pool.
+
+Set `NNTP_PIPELINE=true` to send multiple HEAD requests per connection before waiting for replies. `NNTP_PIPELINE_DEPTH` sets the maximum per connection for retrieval and enrichment on both providers. It defaults to 10 and accepts 1 through 100. Workers balance the last round across available connections. For example, with 4,500 spots, 43 connections and depth 50, each worker takes up to 35 spots at a time across three rounds. Long message IDs can also reduce the actual window. Queued commands are limited to the larger of 2 KiB or 128 bytes times the depth. Neither setting affects XOVER.
+
+To try a deeper pipeline for one run, use `NNTP_PIPELINE=true NNTP_PIPELINE_DEPTH=50 ./app spot:enrich --batch-size=4500 --limit=27000 -v`. Compare HEAD time and overall spots per second with depth 10 at the same batch size and connection limit. A deeper pipeline can reduce time spent waiting for round trips, but a dropped connection can leave more requests to retry.
+
+Retrieval reuses each connection's group selection for up to a minute. New and replacement connections select the group before fetching articles. Once the current batch finishes using the connections, retrieval can fetch one batch ahead while PostgreSQL writes the current batch. Writes stay in order. If you interrupt the scan, it resumes at the first uncommitted range.
+
+Enrichment selects the next spots while the current HEAD requests are in flight. It then fetches one batch ahead while it checks the fallback provider, parses headers and writes the current batch. This works with either setting of `NNTP_PIPELINE`. Interrupted batches stay eligible under the same retry rules. Prefetching alone never consumes a retry attempt.
+
+Workers claim spots after they connect. If some logins time out, healthy workers finish the batch. The next batches use the smaller pool for a five-second cooldown, then workers can open replacement connections as needed. If all logins time out, the batch stays uncommitted and no spot consumes a retry. The command cancels outstanding logins once all work is assigned.
+
+An `AUTHINFO USER` or `AUTHINFO PASS` timeout means a connection stalled during provider login. Check other clients using the account and the provider’s connection limit. If this happens after a restart, try fewer connections with `NNTP_CONNECTIONS=20 ./app spot:enrich -v`. The command closes its sockets on Ctrl+C. The provider may take time to release the slots. `NNTP_TIMEOUT` sets the timeout in seconds and defaults to 15.
+
+Use `--batch-size` on either command to override the configured batch size for one run. This sets the total across all workers. For example, `--batch-size=4500` with 18 available connections requests 250 article numbers per worker. The separate `--limit` option caps the whole run, including any prefetched articles.
+
+If a compressed XOVER reply has invalid framing, retrieval discards that connection and retries the affected range on a fresh connection without compression. When some logins time out or hit the provider quota, retrieval continues with the healthy connections and backs off before trying to expand the pool again.
+
+## Admin settings
+
+Open **Admin → Settings** to adjust the two batch sizes, enrichment and retry limits, or the four retention periods. Each manual or scheduled run reads these settings once. A change takes effect on the next run without a restart. Saving a shorter retention period leaves existing data in place until the next daily or manual cleanup. The change history records the administrator, time and previous and new values.
+
+An explicit command flag takes priority over an admin setting. **Reset to default** removes the database override when you save, so that field follows the environment again. The table shows the built-in defaults. Initial scan depth and browser caching remain environment-only.
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `RETRIEVE_INITIAL_ARTICLES` | 10,000 | How far back the first scan starts |
+| `RETRIEVE_BATCH_SIZE` | 500 | Batch size for full retrieval and enrichment. If the overview environment variable is unset, it inherits this environment value |
+| `RETRIEVE_OVERVIEW_BATCH_SIZE` | 4,500 | Article numbers per overview-only batch, including `--initial-scan` |
+| `ENRICH_LIMIT` | 5,000 | Maximum spots to attempt per scheduled enrichment run |
+| `ENRICH_RETRY_LIMIT` | 1,000 | Maximum due retries per manual or scheduled enrichment run |
+| `CACHE_IMAGE_RETENTION_DAYS` | 30 | How long to keep images on the server |
+| `CACHE_IMAGE_BROWSER_DAYS` | 30 | How many days browsers can privately cache spot images. Set to `0` to disable browser caching |
+| `CACHE_NZB_RETENTION_DAYS` | 30 | How long to keep cached NZBs |
+| `DOWNLOAD_RETENTION_DAYS` | 90 | How long to keep download history |
+| `RUN_RETENTION_DAYS` | 90 | How long to keep finished retrieval and enrichment runs |
+
+The scheduler prunes expired files and history daily. Cached files can be fetched again while the provider still has the articles.
 
 ## Legacy signatures and moderation
 

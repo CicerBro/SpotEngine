@@ -4,7 +4,12 @@ SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL.
 
 ![SpotEngine showing recent spots, category filters, search and NZB downloads](.github/screenshot.png)
 
+<details>
+<summary>View the operations dashboard</summary>
+
 ![SpotEngine administration showing operations metrics, provider retrieval progress, spot outcomes and recent runs](.github/screenshot-admin.png)
+
+</details>
 
 *The screenshots use fictional listings and operational data.*
 
@@ -15,6 +20,12 @@ SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL.
 - **Start browsing during the first scan.** SpotEngine lists recent posts first and fills in descriptions, images and NZB links in the background.
 - **Share an installation.** Each user gets a separate API key, read history and optional two-factor authentication.
 - **Run it with Docker Compose.** One application image runs the website, scheduler and mail worker. PostgreSQL also handles the queue, sessions and cache.
+
+## Backfill performance
+
+On an Apple M5 Max with 18 NNTP connections, SpotEngine scanned about **6,000 articles per second**. Scanning all available history took **about 10 minutes**, compared with hours in Spotweb.
+
+The SpotEngine timing excludes enrichment, which fetches descriptions, images and NZB links separately.
 
 ## Requirements
 
@@ -74,76 +85,17 @@ Open [http://localhost:8000](http://localhost:8000) and sign in. The first scan 
 
 The scheduler checks for new spots every 15 minutes and fills in missing details every five minutes. Leave it running. To check progress, open **Admin** or run `docker compose logs -f scheduler`.
 
-## Spot retrieval
+## Backfill older spots
 
-In a terminal, `spot:retrieve` shows the current article range and `spot:enrich` shows the batch's position in the run. Both advance the processed count after each batch commits. The average speed and ETA appear after the first commit. The ETA covers the current run, including any `--limit`. Enrichment estimates the remaining queue from pending spots and due retries at startup, plus failed spots if you pass `--retry-failed`.
-
-Both commands show the current NNTP connection limit and report changes as other commands start or stop. With 20 connections and four reserved for web requests, one background command can use up to 16. Two active background commands get eight each. Retrieval checks the group across the pool, splits each batch into non-overlapping XOVER ranges and fetches them in parallel. The checkpoint advances only after the whole batch commits. Enrichment distributes HEAD requests across the pool. `NNTP_PIPELINE=true` lets each connection send up to ten HEAD requests at once. It has no effect on XOVER.
-
-Retrieval reuses each connection's group selection for up to a minute. New and replacement connections select the group before fetching articles. Once the current batch finishes using the connections, retrieval can fetch one batch ahead while PostgreSQL writes the current batch. Writes stay in order. If you interrupt the scan, it resumes at the first uncommitted range.
-
-Enrichment selects the next spots while the current HEAD requests are in flight. It then fetches one batch ahead while it checks the fallback provider, parses headers and writes the current batch. This works with either setting of `NNTP_PIPELINE`. Interrupted batches stay eligible under the same retry rules. Prefetching alone never consumes a retry attempt.
-
-Use `--batch-size` on either command to override the configured batch size for one run. This sets the total across all workers. For example, `--batch-size=4500` with 18 available connections requests 250 article numbers per worker. The separate `--limit` option caps the whole run, including any prefetched articles.
-
-If a compressed XOVER reply has invalid framing, retrieval discards that connection and retries the affected range on a fresh connection without compression. When some logins time out or hit the provider quota, retrieval continues with the healthy connections and backs off before trying to expand the pool again.
-
-Add `-v` for one progress line per committed batch in logs. Retrieval reports GROUP checks, setup time, XOVER, processing and database writes. Enrichment reports candidate selection, primary HEAD requests (including connection setup), processing (including fallback requests) and database writes. These timings overlap. Both commands calculate speed from elapsed time and committed work.
-
-Forward lag counts new articles. Even with zero lag, the provider may have older history. The backfill count includes all remaining article numbers down to the provider's oldest available number, including gaps.
-
-To index older posts, run a backfill. Each run resumes where the last one stopped.
+After the first scan, index the rest of your provider's available history with this command.
 
 ```sh
-docker compose exec http ./app spot:retrieve --backfill --initial-scan --limit=100000
+docker compose exec http ./app spot:retrieve --backfill --initial-scan
 ```
 
-Keep `--initial-scan` for a fast overview scan. Omit it to fetch full headers during retrieval. If you want to fill in missing details immediately, run `docker compose exec http ./app spot:enrich`.
+Add `--limit=100000` to scan up to 100,000 article numbers at a time. Each run resumes where the last one stopped. The scheduler fills in missing details in the background.
 
-Manual `spot:enrich` runs continue until there are no eligible spots left. Use `--limit=5000` to stop after 5,000 attempts, or `--batch-size=500` to control how many spots commit at a time. The scheduler uses `spot:enrich --scheduled` to apply the configured enrichment limit. Both modes respect the due retry quota and skip exhausted retries unless you pass `--retry-failed`.
-
-### Admin settings
-
-Open **Admin → Settings** to adjust the two batch sizes, enrichment and retry limits, or the four retention periods. Each manual or scheduled run reads these settings once. A change takes effect on the next run without a restart. Saving a shorter retention period leaves existing data in place until the next daily or manual cleanup. The change history records the administrator, time and previous and new values.
-
-An explicit command flag takes priority over an admin setting. **Reset to default** removes the database override when you save, so that field follows the environment again. The table shows the built-in defaults. Initial scan depth and browser caching remain environment-only.
-
-| Setting | Default | What it controls |
-| --- | --- | --- |
-| `RETRIEVE_INITIAL_ARTICLES` | 10,000 | How far back the first scan starts |
-| `RETRIEVE_BATCH_SIZE` | 500 | Batch size for full retrieval and enrichment. If the overview environment variable is unset, it inherits this environment value |
-| `RETRIEVE_OVERVIEW_BATCH_SIZE` | 4,500 | Article numbers per overview-only batch, including `--initial-scan` |
-| `ENRICH_LIMIT` | 5,000 | Maximum spots to attempt per scheduled enrichment run |
-| `ENRICH_RETRY_LIMIT` | 1,000 | Maximum due retries per manual or scheduled enrichment run |
-| `CACHE_IMAGE_RETENTION_DAYS` | 30 | How long to keep images on the server |
-| `CACHE_IMAGE_BROWSER_DAYS` | 30 | How many days browsers can privately cache spot images. Set to `0` to disable browser caching |
-| `CACHE_NZB_RETENTION_DAYS` | 30 | How long to keep cached NZBs |
-| `DOWNLOAD_RETENTION_DAYS` | 90 | How long to keep download history |
-| `RUN_RETENTION_DAYS` | 90 | How long to keep finished retrieval and enrichment runs |
-
-The scheduler prunes expired files and history daily. Cached files can be fetched again while the provider still has the articles.
-
-### Legacy signatures and moderation
-
-SpotEngine uses [Spotweb's public keys](https://github.com/spotweb/spotweb/blob/a0613bc7562fa9154d3993f3edbeea838b2bfb69/lib/services/Upgrade/Services_Upgrade_Settings.php#L189-L201) in their original roles. Keys 3 and 4 check legacy spot headers. Only key 2 (Team ONG) has global removal authority by default. A personal `DISPOSE` must pass signature and proof-of-work checks and match the verified owner of the target. SpotEngine gives these targets priority within each enrichment queue and still respects retry deadlines and limits.
-
-Self-signed posts (key 7) require proof of work. The SHA-1 digest of the case-sensitive Message-ID including angle brackets must start with two zero bytes. A valid header signature can establish ownership for personal removals even when the XML signature fails. SpotEngine compares full public key fingerprints. A verified XML owner takes precedence, and only verified XML can grant an allowlist exception.
-
-**Authorized removals are permanent.** Legacy signatures carry a risk of forgery. Verification uses OpenSSL 3 or 4 on Linux or Homebrew OpenSSL on macOS. The Docker image includes OpenSSL. Unsupported signatures remain untrusted.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES` | `true` | Verify 384-bit and 512-bit poster signatures for ownership, personal removals and allowlists. The old `SPOTNET_VERIFY_LEGACY_USERS` setting applies only when the new one is unset. |
-| `SPOTNET_MODERATOR_KEYS` | `team-ong` | Use `none` to disable global moderation or a JSON array of trusted public keys to replace the default. An empty environment value takes the default. |
-
-After changing trust settings, replay previously scanned articles and enrich outstanding targets.
-
-```sh
-./app spot:retrieve --replay-moderation
-./app spot:enrich --moderation-only
-```
-
-Replay reads previously scanned overview ranges from newest to oldest on the configured provider and group. It preserves both checkpoints and never imports new spots. It removes matching historical key 7 posts that fail proof of work and rechecks pending or previously unauthorized personal removals against signed original headers. Applied decisions remain permanent. Rerun after interruption. Use `--limit` to restrict the replay to the newest article numbers. Targeted enrichment processes all eligible moderation targets unless you pass `--limit`. The usual retry policy applies.
+The [administration guide](DOCUMENTATION.md) covers retrieval, enrichment, batch sizes, retention and moderation.
 
 ## Newznab API
 
