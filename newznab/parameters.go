@@ -118,7 +118,22 @@ func (p Parameters) SearchOptions(action Action) (SearchOptions, error) {
 		}
 		options.IdentifierGroups = append(options.IdentifierGroups, group)
 	}
+	if !options.hasFilters() {
+		switch action {
+		case Movie:
+			return SearchOptions{}, fmt.Errorf("Movie search requires q, cat, imdbid or tmdbid")
+		case TVSearch:
+			return SearchOptions{}, fmt.Errorf("TV search requires q, cat, tvdbid, tvmazeid, tmdbid, season or ep")
+		case Music:
+			return SearchOptions{}, fmt.Errorf("Music search requires q, cat, artist or album")
+		}
+	}
 	return options, nil
+}
+
+func (o SearchOptions) hasFilters() bool {
+	return o.Text != "" || len(o.Categories) > 0 || len(o.IdentifierGroups) > 0 ||
+		len(o.TextVariants) > 0 || len(o.AdditionalText) > 0
 }
 
 type identifierInput struct {

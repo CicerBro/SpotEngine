@@ -93,6 +93,12 @@ func TestNewznabXMLAuthenticationAndActionErrors(t *testing.T) {
 		{"movie shorthand", "t=moviesearch", "No such function", 400, 202},
 		{"download shorthand", "t=getnzb", "No such function", 400, 202},
 		{"numeric spot ID", "t=details&id=1&apikey=" + user.APIKey, "No such item", 404, 300},
+		{"unfiltered movie", "t=movie&apikey=" + user.APIKey, "Movie search requires q, cat, imdbid or tmdbid", 400, 201},
+		{"blank movie filters", "t=movie&q=+&cat=&imdbid=&tmdbid=+&limit=5&offset=1&apikey=" + user.APIKey, "Movie search requires q, cat, imdbid or tmdbid", 400, 201},
+		{"unfiltered TV", "t=tvsearch&apikey=" + user.APIKey, "TV search requires q, cat, tvdbid, tvmazeid, tmdbid, season or ep", 400, 201},
+		{"blank TV filters", "t=tvsearch&q=+&cat=&tvdbid=&tvmazeid=+&tmdbid=&season=+&ep=&limit=5&offset=1&apikey=" + user.APIKey, "TV search requires q, cat, tvdbid, tvmazeid, tmdbid, season or ep", 400, 201},
+		{"unfiltered music", "t=music&apikey=" + user.APIKey, "Music search requires q, cat, artist or album", 400, 201},
+		{"blank music filters", "t=music&q=+&cat=&artist=+&album=&limit=5&offset=1&apikey=" + user.APIKey, "Music search requires q, cat, artist or album", 400, 201},
 		{"short IMDb ID", "t=movie&imdbid=133093&apikey=" + user.APIKey, "Invalid imdbid parameter", 400, 201},
 		{"zero IMDb ID", "t=movie&imdbid=tt0000000&apikey=" + user.APIKey, "Invalid imdbid parameter", 400, 201},
 	} {
@@ -172,8 +178,11 @@ func TestNewznabSpecializedSearches(t *testing.T) {
 		wantID string
 	}{
 		{"tvsearch", url.Values{"cat": {"5040"}, "season": {"1"}, "ep": {"2"}, "tvdbid": {"12"}, "tvmazeid": {"34"}, "tmdbid": {"56"}}, wantedTV.publicID},
+		{"tvsearch", url.Values{"season": {"1"}, "ep": {"3"}}, thirdEpisode.publicID},
 		{"movie", url.Values{"q": {"chronicle"}, "cat": {"2040"}, "imdbid": {"TT0000123"}, "tmdbid": {"56"}}, wantedMovie.publicID},
+		{"movie", url.Values{"q": {"film"}}, wantedMovie.publicID},
 		{"music", url.Values{"q": {"live"}, "artist": {"orchestra"}, "album": {"chronicle"}}, wantedMusic.publicID},
+		{"music", url.Values{"album": {"chronicle"}}, wantedMusic.publicID},
 	} {
 		t.Run(test.action, func(t *testing.T) {
 			feed := readNewznabFeed(t, client.Get(newznabURL(test.action, user.APIKey, test.query)).AssertOK())
