@@ -49,6 +49,10 @@
     --cat-audio: light-dark(#996200, #efb75b);
     --cat-games: light-dark(#16764b, #70d7a1);
     --cat-applications: light-dark(#b73952, #f39bab);
+    --cat-image-row: light-dark(color-mix(in srgb, #215ccd 3%, #fff), #1b2b46);
+    --cat-audio-row: light-dark(color-mix(in srgb, #996200 3%, #fff), #332b1c);
+    --cat-games-row: light-dark(color-mix(in srgb, #16764b 3%, #fff), #193027);
+    --cat-applications-row: light-dark(color-mix(in srgb, #b73952 3%, #fff), #35212a);
 }
 
 @layer base {
@@ -1563,21 +1567,25 @@
     [data-category='01'].category-badge,
     .spot-row[data-category='01'] {
         --category-color: var(--cat-image);
+        --category-row: var(--cat-image-row);
     }
     .catalog-sidebar [data-category='02'],
     [data-category='02'].category-badge,
     .spot-row[data-category='02'] {
         --category-color: var(--cat-audio);
+        --category-row: var(--cat-audio-row);
     }
     .catalog-sidebar [data-category='03'],
     [data-category='03'].category-badge,
     .spot-row[data-category='03'] {
         --category-color: var(--cat-games);
+        --category-row: var(--cat-games-row);
     }
     .catalog-sidebar [data-category='04'],
     [data-category='04'].category-badge,
     .spot-row[data-category='04'] {
         --category-color: var(--cat-applications);
+        --category-row: var(--cat-applications-row);
     }
 
     .category-nav,
@@ -1888,14 +1896,20 @@
         text-align: center;
     }
     .spot-row {
-        background: color-mix(in srgb, var(--category-color, var(--app-muted)) 3%, var(--app-surface));
+        background: var(
+            --category-row,
+            color-mix(in srgb, var(--category-color, var(--app-muted)) 3%, var(--app-surface))
+        );
     }
     .spot-row:nth-child(n + 30) {
         content-visibility: auto;
         contain-intrinsic-block-size: auto 2.5rem;
     }
     .spot-row:is(:hover, :focus-within) {
-        background: color-mix(in srgb, var(--category-color, var(--app-muted)) 8%, var(--app-surface));
+        background: light-dark(
+            color-mix(in srgb, var(--category-color, var(--app-muted)) 8%, var(--app-surface)),
+            color-mix(in srgb, var(--category-color, var(--app-muted)) 7%, var(--category-row, var(--app-surface)))
+        );
     }
 
     .category-badge {
@@ -1903,7 +1917,10 @@
         vertical-align: middle;
         overflow: hidden;
         color: var(--category-color, var(--app-muted));
-        background: color-mix(in srgb, var(--category-color, var(--app-muted)) 13%, var(--app-surface));
+        background: light-dark(
+            color-mix(in srgb, var(--category-color, var(--app-muted)) 13%, var(--app-surface)),
+            color-mix(in srgb, var(--category-color, var(--app-muted)) 14%, transparent)
+        );
         text-overflow: ellipsis;
         white-space: nowrap;
     }
