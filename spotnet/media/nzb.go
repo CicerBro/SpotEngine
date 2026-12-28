@@ -179,7 +179,19 @@ func ValidateNZBReader(reader io.Reader) error {
 	return validateNZBReader(reader, MaxNZBBytes)
 }
 
-var nzbDoctype = regexp.MustCompile(`^DOCTYPE[ \t\r\n]+nzb[ \t\r\n]+PUBLIC[ \t\r\n]+["']-//newzBin//DTD NZB 1\.0//EN["'][ \t\r\n]+["']http://www\.newzbin\.com/DTD/nzb/nzb-1\.0\.dtd["'][ \t\r\n]*$`)
+// The public ID and DTD filename are descriptive and can disagree on the version.
+const (
+	newzbinURL  = `(?i:https?://(?:www\.)?newzbin\.com/DTD/)`
+	nzbDTDURL   = newzbinURL + `(?i:nzb/nzb(?:-[a-z0-9._-]+)?\.dtd)`
+	nzbPublicID = `(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')`
+)
+
+var (
+	nzbNamespace = regexp.MustCompile(`^` + newzbinURL + `(?i:(?:[a-z0-9._-]+/)?nzb/?)$`)
+	nzbDoctype   = regexp.MustCompile(`^DOCTYPE\s+nzb(?:\s+` +
+		`(?:SYSTEM|PUBLIC\s+` + nzbPublicID + `)\s+` +
+		`(?:"` + nzbDTDURL + `"|'` + nzbDTDURL + `'))?\s*$`)
+)
 
 func validateNZBReader(reader io.Reader, maximum int) error {
 	chunk := &io.LimitedReader{R: reader, N: int64(maximum) + 1}
@@ -237,7 +249,7 @@ func validateNZBTokens(reader *bufio.Reader, utf16BOM bool) error {
 		case xml.StartElement:
 			if depth == 0 {
 				if hasRoot || current.Name.Local != "nzb" ||
-					(current.Name.Space != "" && current.Name.Space != "http://www.newzbin.com/DTD/2003/nzb") {
+					(current.Name.Space != "" && !nzbNamespace.MatchString(current.Name.Space)) {
 					return fmt.Errorf("%w: unexpected NZB root", ErrInvalid)
 				}
 				hasRoot = true

@@ -239,17 +239,51 @@ func TestNZBSizeLimits(t *testing.T) {
 	}
 }
 
+func TestAssembleNZBDoctypeVersions(t *testing.T) {
+	const document = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB %[1]s//EN" "http://www.newzbin.com/DTD/nzb/nzb-%[1]s.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file /></nzb>`
+	for _, version := range []string{"0.9", "1.0", "1.1", "1.2", "12.34.5"} {
+		t.Run(version, func(t *testing.T) {
+			xml := []byte(fmt.Sprintf(document, version))
+			body := spotnetArticle(compressed(t, "deflate", xml))
+			got, err := AssembleNZB([][]byte{body})
+			if err != nil || !bytes.Equal(got, xml) {
+				t.Fatalf("NZB %s did not round-trip: %v", version, err)
+			}
+		})
+	}
+}
+
 func TestValidateNZBDocument(t *testing.T) {
 	valid := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.0//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.0.dtd">
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file /></nzb>`
-	if err := ValidateNZBReader(strings.NewReader(valid)); err != nil {
-		t.Fatal(err)
+	for _, data := range []string{
+		valid,
+		`<nzb/>`,
+		`<!DOCTYPE nzb><nzb/>`,
+		`<!DOCTYPE nzb SYSTEM 'https://newzbin.com/DTD/nzb/nzb-2.0.dtd'><nzb/>`,
+		`<!DOCTYPE nzb PUBLIC '-//Newzbin//DTD NZB//EN' "https://www.newzbin.com/DTD/nzb/nzb.dtd"><nzb/>`,
+		`<!DOCTYPE nzb PUBLIC "NZB 2.0 beta" 'https://www.newzbin.com/DTD/nzb/nzb-2.0-beta.dtd'><nzb/>`,
+		`<nzb xmlns="https://newzbin.com/DTD/2026/nzb/"/>`,
+		strings.Replace(valid, "nzb-1.0.dtd", "nzb-1.1.dtd", 1),
+	} {
+		if err := ValidateNZBReader(strings.NewReader(data)); err != nil {
+			t.Errorf("rejected NZB %q: %v", data, err)
+		}
 	}
 	for _, data := range []string{
 		"other", "<notnzb/>", "<nzb>", "<nzb></nzb><other/>", "<nzb/>trailing",
 		"<nzb><file></nzb>", "<nzb>&unknown;</nzb>",
 		`<!DOCTYPE nzb [<!ENTITY file SYSTEM "file:///synthetic">]><nzb/>`,
+		`<!DOCTYPE other><nzb/>`,
+		`<!DOCTYPE nzb><!DOCTYPE nzb><nzb/>`,
+		`<nzb><!DOCTYPE nzb></nzb>`,
+		`<!DOCTYPE nzb SYSTEM "file:///synthetic"><nzb/>`,
+		`<!DOCTYPE nzb SYSTEM "https://newzbin.com/DTD/nzb/nzb.dtd'><nzb/>`,
+		`<!DOCTYPE nzb SYSTEM "https://newzbin.com.example.test/DTD/nzb/nzb.dtd"><nzb/>`,
+		strings.Replace(valid, "www.newzbin.com", "example.test", 1),
 		`<nzb xmlns="https://invalid.example/"/>`,
 	} {
 		if err := ValidateNZB([]byte(data)); !errors.Is(err, ErrInvalid) {
