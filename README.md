@@ -4,7 +4,9 @@ SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL.
 
 ![SpotEngine showing recent spots, category filters, search and NZB downloads](.github/screenshot.png)
 
-*The screenshot uses fictional listings.*
+![SpotEngine administration showing operations metrics, provider retrieval progress, spot outcomes and recent runs](.github/screenshot-admin.png)
+
+*The screenshots use fictional listings and operational data.*
 
 ## Why SpotEngine?
 
