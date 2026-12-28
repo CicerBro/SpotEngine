@@ -19,14 +19,16 @@ import (
 )
 
 type details struct {
-	DisplayName string `json:"display_name"`
-	Email       string `json:"email"`
+	DisplayName string                        `json:"display_name"`
+	Email       string                        `json:"email"`
+	TimeZone    validation.Sometimes[*string] `json:"time_zone"`
 }
 
 func (f *details) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.DisplayName, rule.Required, rule.Max(257)),
 		rule.Field(&f.Email, rule.Max(255)),
+		rule.Field(&f.TimeZone, rule.Max(255), rule.Timezone),
 	)
 }
 
@@ -72,6 +74,7 @@ func Update(r *web.Request) *web.Response {
 					WhereEq("must_reenroll_two_factor", false).
 					Update(ctx, db.Values{
 						"display_name": name,
+						"time_zone":    form.TimeZone,
 						"email":        email,
 						"updated_at":   date.Now(ctx),
 					})
@@ -95,7 +98,7 @@ func Update(r *web.Request) *web.Response {
 		WhereEq("id", user.ID).
 		WhereEq("active", true).
 		WhereEq("must_reenroll_two_factor", false).
-		Update(r, db.Values{"display_name": name, "updated_at": date.Now(r)})
+		Update(r, db.Values{"display_name": name, "time_zone": form.TimeZone, "updated_at": date.Now(r)})
 	if err != nil {
 		return web.Fail(err)
 	}

@@ -1,3 +1,4 @@
+import { useDateTime } from '@/components/date-time';
 import { AdminPagination, type AdminPaginationProps } from '@/components/admin-pagination';
 import { CopyButton } from '@/components/copy-button';
 import { AdminLayout } from '@/layouts/admin-layout';
@@ -17,8 +18,6 @@ interface ModerationProps extends AdminPaginationProps {
     decisions: Decision[];
 }
 
-const utcDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
-
 function dispositionTone(disposition: string) {
     const normalized = disposition.toLowerCase();
     if (normalized === 'applied' || normalized === 'accepted') return 'is-success';
@@ -28,6 +27,7 @@ function dispositionTone(disposition: string) {
 }
 
 export default function Moderation({ decisions, previous, next }: ModerationProps) {
+    const formatDateTime = useDateTime();
     return (
         <AdminLayout title="Moderation log" description="Verified moderation commands and their outcomes.">
             <section className="panel admin-card" aria-labelledby="moderation-heading">
@@ -50,7 +50,7 @@ export default function Moderation({ decisions, previous, next }: ModerationProp
                                     <th scope="col">Message IDs</th>
                                     <th scope="col">Signer</th>
                                     <th scope="col">Outcome</th>
-                                    <th scope="col">Timeline (UTC)</th>
+                                    <th scope="col">Timeline</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -109,16 +109,16 @@ export default function Moderation({ decisions, previous, next }: ModerationProp
                                             <dl className="admin-timeline">
                                                 <div>
                                                     <dt>Posted</dt>
-                                                    <dd>{utcDate.format(new Date(decision.command_at))}</dd>
+                                                    <dd>{formatDateTime(decision.command_at)}</dd>
                                                 </div>
                                                 <div>
                                                     <dt>Recorded</dt>
-                                                    <dd>{utcDate.format(new Date(decision.recorded_at))}</dd>
+                                                    <dd>{formatDateTime(decision.recorded_at)}</dd>
                                                 </div>
                                                 {decision.decided_at && (
                                                     <div>
                                                         <dt>Decided</dt>
-                                                        <dd>{utcDate.format(new Date(decision.decided_at))}</dd>
+                                                        <dd>{formatDateTime(decision.decided_at)}</dd>
                                                     </div>
                                                 )}
                                             </dl>

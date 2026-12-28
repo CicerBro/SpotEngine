@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import { AccountField, focusFirstInvalid } from '@/components/account-field';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { CopyButton } from '@/components/copy-button';
+import { useBrowserTimeZone } from '@/components/date-time';
 import { AppLayout } from '@/layouts/app-layout';
 import type { SharedPageProps } from '@/types/page';
 
@@ -13,6 +14,42 @@ type Props = {
     email: string;
     twoFactorEnabled: boolean;
 };
+
+function TimeZoneField({ saved, error }: { saved?: string | null; error?: string }) {
+    const browserZone = useBrowserTimeZone();
+    const supported = browserZone ? (Intl.supportedValuesOf?.('timeZone') ?? [browserZone]) : [];
+    const zones = new Set(['UTC', ...supported]);
+    if (saved) zones.add(saved);
+
+    return (
+        <div className="form-field">
+            <label htmlFor="time-zone">Time zone</label>
+            <select
+                id="time-zone"
+                name="time_zone"
+                className="field"
+                defaultValue={saved ?? ''}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'time-zone-error' : 'time-zone-hint'}
+            >
+                <option value="">Use browser time zone</option>
+                {Array.from(zones, (zone) => (
+                    <option key={zone} value={zone}>
+                        {zone.replaceAll('_', ' ')}
+                    </option>
+                ))}
+            </select>
+            <p className="form-hint" id="time-zone-hint">
+                {browserZone && `Your browser uses ${browserZone.replaceAll('_', ' ')}.`}
+            </p>
+            {error && (
+                <p className="form-error" id="time-zone-error">
+                    {error}
+                </p>
+            )}
+        </div>
+    );
+}
 
 export default function Edit({ username, displayName, email, twoFactorEnabled }: Props) {
     const { flash, props } = usePage<SharedPageProps>();
@@ -116,7 +153,7 @@ export default function Edit({ username, displayName, email, twoFactorEnabled }:
                     <section className="profile-row" aria-labelledby="profile-account-heading">
                         <div className="profile-row-aside">
                             <h2 id="profile-account-heading">Account</h2>
-                            <p>Your display name and sign-in email address.</p>
+                            <p>Your display name, sign-in email address and time zone.</p>
                         </div>
 
                         <Form
@@ -153,6 +190,7 @@ export default function Edit({ username, displayName, email, twoFactorEnabled }:
                                                 required
                                             />
                                         </div>
+                                        <TimeZoneField saved={props.auth?.user?.time_zone} error={errors.time_zone} />
                                     </div>
                                     <div className="profile-card-footer">
                                         <span className="profile-card-hint">

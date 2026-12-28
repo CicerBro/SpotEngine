@@ -95,7 +95,7 @@ func share(r *web.Request) (inertia.Props, error) {
 	if u != nil {
 		user = inertia.Props{
 			"id": u.ID, "name": u.DisplayName, "username": u.Username,
-			"email": u.Email, "is_admin": u.Admin,
+			"email": u.Email, "is_admin": u.Admin, "time_zone": u.TimeZone,
 		}
 	}
 	return inertia.Props{

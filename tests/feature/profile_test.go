@@ -16,6 +16,27 @@ import (
 	"app/tests"
 )
 
+func TestProfileTimeZoneDefaultsToBrowserAndCanBeReset(t *testing.T) {
+	client := tests.New(t)
+	user := identityUser(t, client, "time-zone", "account password")
+	profile := url.Values{"display_name": {user.DisplayName}, "time_zone": {"Europe/Amsterdam"}}
+	client.Patch("/profile", profile).AssertRedirect("/login")
+	attemptPasswordLogin(client, user, "account password").AssertRedirect("/")
+	client.Get("/profile").AssertProp("auth.user.time_zone", nil)
+
+	client.Patch("/profile", profile).AssertRedirect("/profile")
+	client.Get("/").AssertProp("auth.user.time_zone", "Europe/Amsterdam")
+	client.PatchJSON("/profile", map[string]string{
+		"display_name": user.DisplayName, "time_zone": "Invalid/Zone",
+	}).AssertUnprocessable().AssertInvalid("time_zone")
+	client.Patch("/profile", url.Values{"display_name": {"Updated Name"}}).AssertRedirect("/profile")
+	client.Get("/profile").AssertProp("auth.user.time_zone", "Europe/Amsterdam")
+
+	profile.Set("time_zone", "")
+	client.Patch("/profile", profile).AssertRedirect("/profile")
+	client.Get("/profile").AssertProp("auth.user.time_zone", nil)
+}
+
 func TestProfileRequiresRecentConfirmationForSensitiveActions(t *testing.T) {
 	client := tests.New(t, laraveltest.Env(map[string]string{"SESSION_LIFETIME": "240"}))
 	const oldPassword = "old account password"
@@ -44,7 +65,9 @@ func TestProfileRequiresRecentConfirmationForSensitiveActions(t *testing.T) {
 	existing := identityUser(t, client, "existing", "")
 	jsonClient.PatchJSON("/profile", map[string]string{"display_name": "Updated Name", "email": strings.ToUpper(existing.Email)}).AssertUnprocessable()
 	jsonClient.PatchJSON("/profile/email", map[string]string{"email": strings.ToUpper(existing.Email)}).AssertUnprocessable()
-	client.Patch("/profile", url.Values{"display_name": {"Updated Name"}, "email": {strings.ToUpper(newEmail)}}).AssertRedirect("/profile")
+	client.Patch("/profile", url.Values{
+		"display_name": {"Updated Name"}, "email": {strings.ToUpper(newEmail)}, "time_zone": {"UTC"},
+	}).AssertRedirect("/profile")
 	client.Patch("/profile/password", url.Values{
 		"current_password":      {oldPassword},
 		"password":              {newPassword},
@@ -52,7 +75,7 @@ func TestProfileRequiresRecentConfirmationForSensitiveActions(t *testing.T) {
 	}).AssertRedirect("/profile")
 
 	updated := client.Find[models.User](user.ID)
-	if updated.Email != newEmail || updated.DisplayName != "Updated Name" {
+	if updated.Email != newEmail || updated.DisplayName != "Updated Name" || updated.TimeZone == nil || *updated.TimeZone != "UTC" {
 		t.Fatal("profile details did not save")
 	}
 	if !strings.HasPrefix(updated.AuthPassword(), "$argon2id$") || !hash.Check(newPassword, updated.AuthPassword()) {

@@ -1,6 +1,7 @@
 import { Link, router } from '@inertiajs/react';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useDateTime } from '@/components/date-time';
 import { AdminLayout } from '@/layouts/admin-layout';
 
 type ProviderProgress = {
@@ -43,7 +44,6 @@ interface DashboardProps {
 }
 
 const counts = new Intl.NumberFormat('en');
-const utcDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
 const reasons: Record<string, string> = {
     missing_article: 'Missing article',
@@ -93,17 +93,6 @@ function formatRelative(iso: string, now: number | null) {
     return `${days}d ago`;
 }
 
-function Timestamp({ iso, now }: { iso: string; now: number | null }) {
-    const exact = `${utcDate.format(new Date(iso))} UTC`;
-    const relative = formatRelative(iso, now);
-    return (
-        <time dateTime={iso} title={exact} className="admin-timestamp">
-            <span>{relative ?? exact}</span>
-            {relative && <span className="admin-timestamp-sub">{exact}</span>}
-        </time>
-    );
-}
-
 function RunCounts({ total, breakdown }: { total: number; breakdown: Record<string, number> }) {
     const entries = Object.entries(breakdown);
     return (
@@ -125,12 +114,24 @@ function RunCounts({ total, breakdown }: { total: number; breakdown: Record<stri
 }
 
 export default function Dashboard({ dashboard }: DashboardProps) {
+    const formatDateTime = useDateTime();
     const [refreshing, setRefreshing] = useState(false);
     const [now, setNow] = useState<number | null>(null);
 
     useEffect(() => {
         setNow(Date.now());
     }, [dashboard]);
+
+    function timestamp(iso: string) {
+        const exact = formatDateTime(iso);
+        const relative = formatRelative(iso, now);
+        return (
+            <time dateTime={iso} title={exact} className="admin-timestamp">
+                <span>{relative ?? exact}</span>
+                {relative && <span className="admin-timestamp-sub">{exact}</span>}
+            </time>
+        );
+    }
 
     const enrichment = new Map(dashboard.enrichment.map(({ state, count }) => [state, count]));
     const rejectionCounts = new Map(
@@ -250,7 +251,7 @@ export default function Dashboard({ dashboard }: DashboardProps) {
                                             </td>
                                             <td>
                                                 {provider.last_success ? (
-                                                    <Timestamp iso={provider.last_success} now={now} />
+                                                    timestamp(provider.last_success)
                                                 ) : (
                                                     <span className="muted">Never</span>
                                                 )}
@@ -266,9 +267,7 @@ export default function Dashboard({ dashboard }: DashboardProps) {
                                                     ) : (
                                                         <span className="muted">None</span>
                                                     )}
-                                                    {provider.last_finished_at && (
-                                                        <Timestamp iso={provider.last_finished_at} now={now} />
-                                                    )}
+                                                    {provider.last_finished_at && timestamp(provider.last_finished_at)}
                                                 </div>
                                             </td>
                                         </tr>
@@ -371,9 +370,7 @@ export default function Dashboard({ dashboard }: DashboardProps) {
                                                     </p>
                                                 )}
                                             </th>
-                                            <td>
-                                                <Timestamp iso={run.started_at} now={now} />
-                                            </td>
+                                            <td>{timestamp(run.started_at)}</td>
                                             <td className="num font-mono text-xs tabular-nums">
                                                 {duration ?? <span className="muted">Running…</span>}
                                             </td>

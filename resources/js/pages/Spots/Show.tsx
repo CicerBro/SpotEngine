@@ -1,9 +1,10 @@
 import { Link } from '@inertiajs/react';
 import { ArrowLeft, Download, ExternalLink, ImageOff, Maximize2, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useDateTime } from '@/components/date-time';
 import { useDialogLightDismiss } from '@/components/confirm-dialog';
 import { PageHeader } from '@/components/page-header';
-import { catalogReturn, catalogUrl, formatPosted, formatSize, type SpotRow } from '@/components/spots/catalog';
+import { catalogReturn, catalogUrl, formatSize, type SpotRow } from '@/components/spots/catalog';
 import { CategoryBadge } from '@/components/spots/category-badge';
 import { SpotDescription, webHref, type DescriptionNode } from '@/components/spots/description';
 import { AppLayout } from '@/layouts/app-layout';
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export default function SpotShow({ spot }: Props) {
+    const formatDateTime = useDateTime();
     const website = webHref(spot.website);
     const hasDescription = Boolean(spot.description?.length);
 
@@ -80,9 +82,7 @@ export default function SpotShow({ spot }: Props) {
                         <div>
                             <dt>Posted</dt>
                             <dd>
-                                <time dateTime={spot.posted_at} suppressHydrationWarning>
-                                    {formatPosted(spot.posted_at)}
-                                </time>
+                                <time dateTime={spot.posted_at}>{formatDateTime(spot.posted_at)}</time>
                             </dd>
                         </div>
                         <div>

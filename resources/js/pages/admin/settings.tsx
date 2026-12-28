@@ -1,6 +1,7 @@
 import { Form } from '@inertiajs/react';
 import { RotateCcw } from 'lucide-react';
 import { useState } from 'react';
+import { useDateTime } from '@/components/date-time';
 import { focusFirstInvalid } from '@/components/account-field';
 import { AdminPagination, type AdminPaginationProps } from '@/components/admin-pagination';
 import { AdminLayout } from '@/layouts/admin-layout';
@@ -89,9 +90,8 @@ interface SettingsProps extends AdminPaginationProps {
     changes: Change[];
 }
 
-const utcDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
-
 export default function Settings({ defaults, overrides, changes, previous, next }: SettingsProps) {
+    const formatDateTime = useDateTime();
     const [edits, setEdits] = useState<Partial<Record<Key, string | null>>>({});
     const patch: Partial<Record<Key, number | null>> = {};
     const shorter: string[] = [];
@@ -278,7 +278,7 @@ export default function Settings({ defaults, overrides, changes, previous, next 
                             <caption className="sr-only">Settings change history</caption>
                             <thead>
                                 <tr>
-                                    <th scope="col">Time (UTC)</th>
+                                    <th scope="col">Time</th>
                                     <th scope="col">Administrator</th>
                                     <th scope="col">Setting</th>
                                     <th scope="col" className="num">
@@ -293,7 +293,7 @@ export default function Settings({ defaults, overrides, changes, previous, next 
                                 {changes.map((change) => (
                                     <tr key={change.id}>
                                         <td className="whitespace-nowrap tabular-nums">
-                                            {utcDate.format(new Date(change.created_at))}
+                                            {formatDateTime(change.created_at)}
                                         </td>
                                         <td className="font-mono text-xs">{change.username}</td>
                                         <th scope="row">{fields[change.setting].label}</th>

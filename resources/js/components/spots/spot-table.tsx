@@ -1,7 +1,8 @@
 import { Link } from '@inertiajs/react';
 import { Download, SearchX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatAge, formatPosted, formatSize, rememberCatalogVisit, type SpotRow } from './catalog';
+import { useDateTime } from '@/components/date-time';
+import { formatAge, formatSize, rememberCatalogVisit, type SpotRow } from './catalog';
 import { FilterLink } from './catalog-filters';
 import { CategoryBadge } from './category-badge';
 
@@ -22,6 +23,7 @@ export function SpotTable({
     filtered: boolean;
     catalog: string;
 }) {
+    const formatDateTime = useDateTime();
     const [preview, setPreview] = useState<Preview>();
     const timer = useRef<number | undefined>(undefined);
     const scrollBeforeDetail = useRef(0);
@@ -141,7 +143,7 @@ export function SpotTable({
                             <td className="spot-cell-age" role="cell">
                                 <time
                                     dateTime={spot.posted_at}
-                                    title={formatPosted(spot.posted_at)}
+                                    title={formatDateTime(spot.posted_at)}
                                     suppressHydrationWarning
                                 >
                                     {formatAge(spot.posted_at, now)}

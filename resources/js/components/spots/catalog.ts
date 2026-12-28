@@ -61,13 +61,6 @@ export function formatSize(bytes: number) {
     return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: exponent === 0 ? 0 : 1 }).format(bytes / 1024 ** exponent)} ${units[exponent]}`;
 }
 
-export function formatPosted(timestamp: string) {
-    const date = new Date(timestamp);
-    return Number.isNaN(date.getTime())
-        ? 'Unknown'
-        : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
 const ageUnits = [
     { seconds: 31_536_000, suffix: 'y' },
     { seconds: 86_400, suffix: 'd' },

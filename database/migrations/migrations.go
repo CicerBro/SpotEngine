@@ -12,4 +12,5 @@ var All = []db.Migration{
 	{Name: "2026_12_28_010021_create_retrieval", Run: createRetrieval},
 	{Name: "2026_12_28_010022_create_download_failures_table", Run: CreateDownloadFailuresTable},
 	{Name: "2026_12_28_010023_create_app_settings", Run: createAppSettings},
+	{Name: "2026_12_28_010024_add_time_zone_to_users", Run: addTimeZoneToUsers},
 }

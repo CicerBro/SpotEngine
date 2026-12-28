@@ -17,6 +17,7 @@ type User struct {
 	ID                    int64                                       `json:"id"`
 	Username              string                                      `json:"username"`
 	DisplayName           string                                      `json:"display_name"`
+	TimeZone              *string                                     `json:"time_zone"`
 	Email                 string                                      `json:"email"`
 	Password              *string                                     `json:"-"`
 	RememberToken         *string                                     `json:"-"`
