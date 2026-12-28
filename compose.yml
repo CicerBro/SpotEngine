@@ -6,8 +6,6 @@ services:
             context: .
             dockerfile: docker/frankenphp/Dockerfile
         restart: unless-stopped
-        env_file:
-            - .env
         environment:
             SERVER_NAME: ${SERVER_NAME:-:80}
             DB_HOST: pgsql
