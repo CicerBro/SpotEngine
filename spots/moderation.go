@@ -15,9 +15,10 @@ type Moderation struct {
 	CommandAt         time.Time
 	Verified          bool
 	TrustedGlobal     bool
+	Backfilled        bool
 }
 
-const moderationWindow = 5 * 24 * time.Hour
+const personalRemovalWindow = 5 * 24 * time.Hour
 
 func Moderate(ctx context.Context, tx Queryer, command Moderation) (Change, error) {
 	if !command.Verified {
@@ -31,9 +32,16 @@ func Moderate(ctx context.Context, tx Queryer, command Moderation) (Change, erro
 	}
 
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO spot_moderations (
-		command_message_id, target_message_id, signer_id, signer_fingerprint, command_at, trusted_global
-	) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`, command.CommandMessageID, command.TargetMessageID,
-		cleanText(command.SignerID), cleanText(command.SignerFingerprint), command.CommandAt.UTC(), command.TrustedGlobal)
+		command_message_id, target_message_id, signer_id, signer_fingerprint, command_at, trusted_global, backfilled
+	) VALUES ($1, $2, $3, $4, $5, $6, $7)
+	ON CONFLICT (command_message_id) DO UPDATE SET backfilled=true, disposition='pending', decided_at=NULL
+	WHERE excluded.backfilled AND NOT spot_moderations.backfilled
+		AND spot_moderations.disposition IN ('pending','late')
+		AND spot_moderations.target_message_id=excluded.target_message_id
+		AND spot_moderations.signer_fingerprint=excluded.signer_fingerprint
+		AND spot_moderations.trusted_global=excluded.trusted_global
+		AND spot_moderations.command_at=excluded.command_at`, command.CommandMessageID, command.TargetMessageID,
+		cleanText(command.SignerID), cleanText(command.SignerFingerprint), command.CommandAt.UTC(), command.TrustedGlobal, command.Backfilled)
 	if err != nil {
 		return Change{}, err
 	}
@@ -42,13 +50,59 @@ func Moderate(ctx context.Context, tx Queryer, command Moderation) (Change, erro
 		return Change{}, err
 	}
 
-	spot, err := GetByMessageID(ctx, tx, command.TargetMessageID)
+	return moderateTarget(ctx, tx, command.TargetMessageID)
+}
+
+// RecheckLateGlobals reopens only verified global commands rejected by the old time limit.
+func RecheckLateGlobals(ctx context.Context, tx Queryer, targets []string) (int64, []Change, error) {
+	if err := LockMessages(ctx, tx, targets); err != nil {
+		return 0, nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `WITH reopened AS (
+		UPDATE spot_moderations SET disposition='pending', decided_at=NULL
+		WHERE trusted_global AND disposition='late' AND target_message_id=ANY($1::text[])
+		RETURNING target_message_id
+	) SELECT target_message_id, count(*) FROM reopened GROUP BY target_message_id`, targets)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var processed int64
+	var reopened []string
+	for rows.Next() {
+		var id string
+		var count int64
+		if err := rows.Scan(&id, &count); err != nil {
+			return 0, nil, err
+		}
+		processed += count
+		reopened = append(reopened, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+
+	var changes []Change
+	for _, id := range reopened {
+		change, err := moderateTarget(ctx, tx, id)
+		if err != nil {
+			return 0, nil, err
+		}
+		if change.Deleted {
+			changes = append(changes, change)
+		}
+	}
+	return processed, changes, nil
+}
+
+func moderateTarget(ctx context.Context, tx Queryer, targetID string) (Change, error) {
+	spot, err := GetByMessageID(ctx, tx, targetID)
 	if errors.Is(err, sql.ErrNoRows) {
-		removed, err := permanentlyRemoved(ctx, tx, command.TargetMessageID)
+		removed, err := permanentlyRemoved(ctx, tx, targetID)
 		if err != nil || !removed {
 			return Change{}, err
 		}
-		return Change{}, decideCommand(ctx, tx, command.CommandMessageID, "already_removed")
+		return Change{}, markAlreadyRemoved(ctx, tx, targetID)
 	}
 	if err != nil {
 		return Change{}, err
@@ -75,16 +129,21 @@ func evaluateModerations(ctx context.Context, tx Queryer, spot Spot) (bool, erro
 			return false, err
 		}
 		if decision == "applied" {
-			_, err := tx.ExecContext(ctx, `UPDATE spot_moderations SET disposition='already_removed', decided_at=now()
-				WHERE target_message_id=$1 AND disposition='pending'`, spot.MessageID)
+			err := markAlreadyRemoved(ctx, tx, spot.MessageID)
 			return err == nil, err
 		}
 	}
 	return false, nil
 }
 
+func markAlreadyRemoved(ctx context.Context, tx Queryer, targetID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE spot_moderations SET disposition='already_removed', decided_at=now()
+		WHERE target_message_id=$1 AND disposition='pending'`, targetID)
+	return err
+}
+
 func pendingModerations(ctx context.Context, tx Queryer, targetID string) ([]Moderation, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT command_message_id, signer_fingerprint, command_at, trusted_global
+	rows, err := tx.QueryContext(ctx, `SELECT command_message_id, signer_fingerprint, command_at, trusted_global, backfilled
 		FROM spot_moderations WHERE target_message_id=$1 AND disposition='pending'
 		ORDER BY command_at, command_message_id`, targetID)
 	if err != nil {
@@ -95,7 +154,7 @@ func pendingModerations(ctx context.Context, tx Queryer, targetID string) ([]Mod
 	var commands []Moderation
 	for rows.Next() {
 		var command Moderation
-		if err := rows.Scan(&command.CommandMessageID, &command.SignerFingerprint, &command.CommandAt, &command.TrustedGlobal); err != nil {
+		if err := rows.Scan(&command.CommandMessageID, &command.SignerFingerprint, &command.CommandAt, &command.TrustedGlobal, &command.Backfilled); err != nil {
 			return nil, err
 		}
 		commands = append(commands, command)
@@ -104,11 +163,11 @@ func pendingModerations(ctx context.Context, tx Queryer, targetID string) ([]Mod
 }
 
 func moderationDecision(spot Spot, command Moderation) string {
-	if command.CommandAt.Sub(spot.PostedAt) > moderationWindow {
-		return "late"
-	}
 	if command.TrustedGlobal {
 		return "applied"
+	}
+	if !command.Backfilled && command.CommandAt.Sub(spot.PostedAt) > personalRemovalWindow {
+		return "late"
 	}
 	if command.SignerFingerprint == "" {
 		return "unauthorized"

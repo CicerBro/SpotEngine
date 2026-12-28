@@ -4,6 +4,6 @@ import laravel "go.laravel.com"
 
 var All = []laravel.Command{
 	&CreateAdmin{}, &PromoteAdmin{}, &ImportSpotwebUsers{}, &ResetUserTwoFactor{},
-	&Retrieve{}, &Enrich{}, &ImportLists{},
+	&Retrieve{}, &Enrich{}, &RecheckGlobalModeration{}, &ImportLists{},
 	&Precache{}, &PruneCache{}, &PruneDownloadHistory{},
 }

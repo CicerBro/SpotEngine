@@ -239,7 +239,8 @@ func TestCatalogModerationWaitsForVerifiedOwnerAndSurvivesReplay(t *testing.T) {
 }
 
 func TestCatalogModerationExcludesLateUnverifiedAndMismatchedCommands(t *testing.T) {
-	ctx := tests.New(t).Context()
+	client := tests.New(t)
+	ctx := client.Context()
 	q := db.From(ctx)
 	article := catalogArticle("owner-check")
 	full := enrichedResult()
@@ -259,12 +260,13 @@ func TestCatalogModerationExcludesLateUnverifiedAndMismatchedCommands(t *testing
 	}
 	command.CommandMessageID = "late@example.test"
 	command.CommandAt = article.PostedAt.Add(5*24*time.Hour + time.Second)
-	command.TrustedGlobal = true
+	command.SignerFingerprint = full.Details.OwnerFingerprint
 	if change, err := spots.Moderate(ctx, q, command); err != nil || change.Deleted {
-		t.Fatalf("late global command = %+v, %v", change, err)
+		t.Fatalf("late personal command = %+v, %v", change, err)
 	}
+	client.AssertDatabaseHas("spot_moderations", db.Values{"command_message_id": command.CommandMessageID, "disposition": "late"})
 	command.CommandMessageID = "unverified@example.test"
-	command.CommandAt = article.PostedAt.Add(time.Hour)
+	command.TrustedGlobal = true
 	command.Verified = false
 	if change, err := spots.Moderate(ctx, q, command); err != nil || change.Deleted {
 		t.Fatalf("unverified command = %+v, %v", change, err)
@@ -274,6 +276,13 @@ func TestCatalogModerationExcludesLateUnverifiedAndMismatchedCommands(t *testing
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM spot_moderations WHERE target_message_id=$1`, article.MessageID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("verified command audit rows = %d, %v", count, err)
 	}
+	command.CommandMessageID = "boundary@example.test"
+	command.CommandAt = article.PostedAt.Add(120 * time.Hour)
+	command.TrustedGlobal = false
+	command.Verified = true
+	if change, err := spots.Moderate(ctx, q, command); err != nil || !change.Deleted {
+		t.Fatalf("owner at five days = %+v, %v", change, err)
+	}
 }
 
 func TestCatalogTrustedGlobalModerationRejectsAnUnseenTarget(t *testing.T) {
@@ -282,7 +291,7 @@ func TestCatalogTrustedGlobalModerationRejectsAnUnseenTarget(t *testing.T) {
 	article := catalogArticle("unseen-moderated")
 	command := spots.Moderation{
 		CommandMessageID: "global-command@example.test", TargetMessageID: article.MessageID,
-		CommandAt: article.PostedAt.Add(5 * 24 * time.Hour), TrustedGlobal: true, Verified: true,
+		CommandAt: article.PostedAt.AddDate(1, 0, 0), TrustedGlobal: true, Verified: true,
 	}
 	if _, err := spots.Moderate(ctx, q, command); err != nil {
 		t.Fatal(err)

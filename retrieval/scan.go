@@ -38,7 +38,7 @@ type scanItem struct {
 	number     int64
 	source     spots.Spot
 	original   spots.Spot
-	moderation *spotnet.Moderation
+	moderation *spots.Moderation
 	result     spots.Result
 	recheck    bool
 }
@@ -299,6 +299,7 @@ func (s *Service) prepareScanItems(ctx context.Context, run *commandRun, primary
 	for index := range items {
 		item := &items[index]
 		if item.moderation != nil {
+			item.moderation.Backfilled = window.backfill
 			continue
 		}
 		item.original = existing[item.source.MessageID]
@@ -555,8 +556,12 @@ func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanI
 		case err != nil:
 			return nil, err
 		}
-		if parsed.Moderation != nil {
-			items = append(items, scanItem{number: number, moderation: parsed.Moderation})
+		if command := parsed.Moderation; command != nil {
+			items = append(items, scanItem{number: number, moderation: &spots.Moderation{
+				CommandMessageID: command.MessageID, TargetMessageID: command.TargetMessageID,
+				SignerID: command.SignerID, SignerFingerprint: command.SignerFingerprint,
+				CommandAt: command.PostedAt, Verified: true, TrustedGlobal: command.GlobalModerator,
+			}})
 			continue
 		}
 		value := parsed.Spot
@@ -637,11 +642,7 @@ func writeScanItem(ctx context.Context, q spots.Queryer, item scanItem) (spots.C
 		return spots.ReplayOverview(ctx, q, item.source, item.result.Reason == spots.ReasonInvalidProof)
 	}
 	if command := item.moderation; command != nil {
-		return spots.Moderate(ctx, q, spots.Moderation{
-			CommandMessageID: command.MessageID, TargetMessageID: command.TargetMessageID,
-			SignerID: command.SignerID, SignerFingerprint: command.SignerFingerprint,
-			CommandAt: command.PostedAt, Verified: true, TrustedGlobal: command.GlobalModerator,
-		})
+		return spots.Moderate(ctx, q, *command)
 	}
 
 	original := item.original

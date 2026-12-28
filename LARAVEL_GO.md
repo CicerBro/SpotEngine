@@ -202,7 +202,7 @@ Use [PostgreSQL 19](https://www.postgresql.org/support/versioning/) in developme
 | `spot_bans` | Distinguish list kind and match type. Preserve the poster-key allowlist override. |
 | `spots` | Internal `bigint` primary key, unique `public_id` and unique NNTP `message_id`, posting time, metadata, subcategories, external identifiers, segment references and verification result. Index `(spot_posted_at, id)`, JSONB facets and identifiers, plus title, description and combined full-text expressions. |
 | Enrichment state on `spots` | Track `pending`, `enriched`, `retryable` and `failed` separately from signature verification. Store `enrichment_version`, attempt count, `enrich_after` and completion time. Index pending rows by `(spot_posted_at, id)` and retryable rows by `(enrich_after, id)` using partial indexes. |
-| `spot_moderations` | Deduplicate verified commands by command message ID. Index the target NNTP message ID independently of the spot row. Retain signer identity, command time and disposition for authorization, audit and replay protection. |
+| `spot_moderations` | Deduplicate verified commands by command message ID. Index the target NNTP message ID independently of the spot row. Retain signer identity, command time, backfill status and disposition for authorization, audit and replay protection. |
 | `usenet_states` | Independent forward and backfill progress per source and newsgroup. Advance only through contiguous committed work. |
 | `user_downloads` | User, spot and download time. Deleting a spot removes its download rows via `ON DELETE CASCADE`. Index for history and retention cleanup. |
 
@@ -348,7 +348,7 @@ Report rejected inserts and committed deletions separately for every run. Group 
 
 ### Permanent moderation
 
-**Permanently delete a spot once a verified moderation command is authorized.** Require a trusted global moderator or a verified matching owner. Apply the five-day rule using the original posting and command times. Unverified, unauthorized or late commands cannot delete a spot.
+**Permanently delete a spot once a verified moderation command is authorized.** Require a trusted global moderator or a verified matching owner. Global commands have no time limit. For personal removals, compare the signed command time with the original posting time and allow up to 120 hours. Waive that limit for commands received during backfill, including the initial backward scan. Preserve the exemption through enrichment and replay. Use [the offline recheck](DOCUMENTATION.md#recheck-late-global-commands) for global commands previously marked late.
 
 1. If a verified command arrives before its target, save it in `spot_moderations`. Evaluate it when the target arrives or enrichment establishes ownership. A pending command alone cannot trigger deletion.
 2. Serialize moderation and catalog writes by target message ID, including when the row is absent. In one transaction mark the decision applied, delete the spot and its dependent download rows or reject the incoming insert, update counters and advance any batch checkpoint.
@@ -523,7 +523,7 @@ Each phase ends with a working demonstration and automated checks. Use synthetic
 - [ ] Race HTTP and scheduled enrichment in both completion orders. Verify success survives a stale timeout, two timeouts for the same version count once, and late results cannot recreate deleted rows.
 - [ ] Verify PostgreSQL assigns a UUIDv7 once per spot. Replay the same message across providers and through enrichment without changing its public ID.
 - [ ] Test [invalid spot deletion](#invalid-spots) during scans and enrichment. Cover definitive absence, fallback success and a stale failure racing successful enrichment. Verify per-reason counts after commit, rollback and replay.
-- [ ] Interrupt work at batch boundaries in both directions. Test [permanent moderation](#permanent-moderation) before and after the target arrives. Verify mismatched owners, late commands and untrusted signatures cannot delete. Confirm authorized deletion removes the row and survives replay, backfill, provider changes and run-history pruning.
+- [ ] Interrupt work at batch boundaries in both directions. Test [permanent moderation](#permanent-moderation) before and after the target arrives. Verify mismatched owners, late personal commands during forward retrieval and untrusted signatures cannot delete. Confirm authorized deletion removes the row and survives replay, backfill, provider changes and run-history pruning.
 
 **Exit** A fresh scan produces a usable catalog. Disconnects, write failures and restarts leave no gaps or duplicate spots. The race detector passes. Compare throughput and memory against phase 0 on the same workload.
 

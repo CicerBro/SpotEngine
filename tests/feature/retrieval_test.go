@@ -954,7 +954,11 @@ func TestReplayModerationUsesOnlyScannedHistoryAndPreservesCheckpoints(t *testin
 	client := tests.Committed(t)
 	ctx := client.Context()
 	q := db.From(ctx)
-	seedRetrievalSpot(t, ctx, "target@example.test")
+	target := catalogArticle("target")
+	target.PostedAt = date.Now(ctx).AddDate(-1, 0, 0)
+	if _, err := spots.Store(ctx, q, target, enrichedResult()); err != nil {
+		t.Fatal(err)
+	}
 	seedRetrievalSpot(t, ctx, "unrelated@example.test")
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -1026,6 +1030,66 @@ func TestPendingModerationTakesPriorityWithoutDuplicatingOrBypassingRetries(t *t
 	client.Command("spot:enrich --moderation-only").AssertSuccessful().AssertErrorOutputContains("No eligible spots")
 }
 
+func signedPosterHeader(t *testing.T) func(string, string) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(title, domain string) string {
+		digest := sha1.Sum([]byte(title + domain + "Poster"))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA1, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "Poster <" + base64.StdEncoding.EncodeToString(key.N.Bytes()) + "@" + domain + "." + base64.StdEncoding.EncodeToString(sig) + ">"
+	}
+}
+
+func TestPersonalRemovalTimeLimitFollowsScanDirection(t *testing.T) {
+	const target = "Spot-48271@example.test"
+	const removal = "Spot-196678@example.test"
+	const posted = "Tue, 14 Nov 2023 22:13:20 +0000"
+	from := signedPosterHeader(t)
+	subject := "DISPOSE " + target + " - Example"
+	sender := from(subject, "12a0.999.0.1701000000.0.NL")
+	poster := from("Example", "17a00.100.0.1700000000.misc")
+	rows := fmt.Sprintf("12\tExample\t%s\t%s\t<%s>\t\t120\t1\r\n13\t%s\t%s\t%s\t<%s>\t\t120\t1\r\n",
+		poster, posted, target, subject, sender, posted, removal)
+	for _, test := range []struct {
+		name, flags, outcome string
+		boundary, backfill   int
+		backfilled           bool
+	}{
+		{"forward", "--initial-scan", "late", 11, 10, false},
+		{"backfill", "--backfill --initial-scan", "applied", 13, 13, true},
+		{"initial history", "--initial-scan", "applied", 13, 13, true},
+		{"replay", "--replay-moderation", "pending", 13, 11, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := tests.Committed(t)
+			ctx := client.Context()
+			q := db.From(ctx)
+			_, err := q.ExecContext(ctx, `INSERT INTO usenet_states(provider,newsgroup,initial_boundary,initial_floor,forward_article,backfill_article,upstream_article,updated_at)
+				VALUES ('primary','free.pt',$1,$1::bigint-1,$1,$2,13,now())`, test.boundary, test.backfill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := []nntptest.Step{greeting(), {Command: "GROUP free.pt", Reply: []string{"211 2 12 13 free.pt\r\n"}},
+				{Command: "XOVER 12-13", Reply: []string{"224 Overview\r\n" + rows + ".\r\n"}}}
+			manager := managerForRetrieval(t, ctx, nntptest.Listen(t, nil, script), "")
+			services.From(ctx).Retrieval = retrieval.New(manager, retrieval.Config{})
+			client.Command("spot:retrieve " + test.flags).AssertSuccessful()
+			client.AssertDatabaseHas("spot_moderations", db.Values{"command_message_id": removal, "disposition": test.outcome, "backfilled": test.backfilled})
+			if test.outcome == "late" {
+				client.AssertDatabaseHas("spots", db.Values{"message_id": target})
+			} else {
+				client.AssertDatabaseCount("spots", 0)
+			}
+		})
+	}
+}
+
 func TestReplayChecksHistoricalProofAndPreviouslyRejectedPersonalDispose(t *testing.T) {
 	client := tests.Committed(t)
 	ctx := client.Context()
@@ -1035,18 +1099,7 @@ func TestReplayChecksHistoricalProofAndPreviouslyRejectedPersonalDispose(t *test
 	const invalid = "invalid@example.test"
 	const domain = "17a00.100.0.1700000000.misc"
 	const posted = "Tue, 14 Nov 2023 22:13:20 +0000"
-	key, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	from := func(title, domain string) string {
-		digest := sha1.Sum([]byte(title + domain + "Poster"))
-		sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA1, digest[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return "Poster <" + base64.StdEncoding.EncodeToString(key.N.Bytes()) + "@" + domain + "." + base64.StdEncoding.EncodeToString(sig) + ">"
-	}
+	from := signedPosterHeader(t)
 	poster := from("Example", domain)
 	subject := "DISPOSE " + target + " - Example"
 	sender := from(subject, "12a0.999.0.1700000100.0.NL")
