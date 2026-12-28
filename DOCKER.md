@@ -4,7 +4,7 @@ SpotEngine ships with a Docker Compose setup based on FrankenPHP.
 
 ## Services
 
-- `app`: FrankenPHP + Caddy (classic mode by default, PHP 8.5 image)
+- `app`: FrankenPHP + Caddy (classic mode by default, PHP 8.6 image)
 - `pgsql`: PostgreSQL 18
 - `valkey`: Valkey/Redis-compatible service (default cache, sessions, and locks)
 - `vite`: optional Bun/Vite dev server (HMR)
@@ -13,7 +13,7 @@ The app image sets PHP `memory_limit=1G` (CLI and HTTP runtime).
 
 ## PHP Version in Docker
 
-Docker images are pinned to `dunglas/frankenphp:1-php8.5`, so both dev and production-like Docker app containers run PHP 8.5.
+Both development and production images use `dunglas/frankenphp:1-php8.6`.
 
 You can verify at runtime with:
 

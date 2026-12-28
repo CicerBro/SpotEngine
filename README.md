@@ -23,7 +23,7 @@ SpotEngine aims to provide the same core experience, browsing and downloading Sp
 
 ## Requirements
 
-- PHP 8.5+
+- PHP 8.6+
 - [PostgreSQL](https://www.postgresql.org/) 16+ (PostgreSQL 18 is used by Docker and CI and is the recommended database)
 - A Redis-compatible server [Valkey](https://valkey.io/) or Redis)
 - [Bun](https://bun.sh) for front-end tooling
@@ -44,7 +44,7 @@ Use Docker Compose with FrankenPHP/PostgreSQL/Valkey:
 
 - See [DOCKER.md](DOCKER.md)
 
-Docker images in this repository are pinned to FrankenPHP PHP 8.5 variants.
+Both Docker images use FrankenPHP with PHP 8.6.
 
 ## Development
 
