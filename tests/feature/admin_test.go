@@ -23,6 +23,8 @@ func TestAdminRoutesDenyVisitorsAndOrdinaryUsers(t *testing.T) {
 	member := client.Create(factories.User)
 	target := client.Create(factories.User)
 	recovery := fmt.Sprintf("/admin/users/%d/two-factor-recovery", target.ID)
+	key := fmt.Sprintf("/admin/users/%d/api-key", target.ID)
+	client.PostJSON(key, nil).AssertUnauthorized()
 	client = client.ActingAs(&member)
 	for _, path := range []string{"/admin", "/admin/users", "/admin/moderation", "/admin/cleanup", recovery} {
 		client.Get(path).AssertForbidden()
@@ -30,8 +32,9 @@ func TestAdminRoutesDenyVisitorsAndOrdinaryUsers(t *testing.T) {
 	client.Post("/admin/users", url.Values{}).AssertForbidden()
 	client.Post("/admin/cleanup", url.Values{"scope": {"runs"}}).AssertForbidden()
 	client.Post(recovery, url.Values{}).AssertForbidden()
+	client.PostJSON(key, nil).AssertForbidden()
 	client.Delete(fmt.Sprintf("/admin/users/%d", target.ID)).AssertForbidden()
-	client.AssertDatabaseHas("users", db.Values{"id": target.ID})
+	client.AssertDatabaseHas("users", db.Values{"id": target.ID, "api_key": target.APIKey})
 }
 
 func TestAdminUserSearchCreateAndDelete(t *testing.T) {
@@ -41,6 +44,7 @@ func TestAdminUserSearchCreateAndDelete(t *testing.T) {
 	client.Get("/admin/users").AssertOK().AssertInertia("admin/users").
 		AssertProp("users.0.id", operator.ID).
 		AssertProp("users.0.can_delete", false).
+		AssertProp("users.0.can_rotate_api_key", false).
 		AssertProp("users.0.can_recover", false)
 	client.Delete(fmt.Sprintf("/admin/users/%d", operator.ID)).AssertForbidden()
 	client.AssertDatabaseHas("users", db.Values{"id": operator.ID})
@@ -69,6 +73,40 @@ func TestAdminUserSearchCreateAndDelete(t *testing.T) {
 	}
 	client.Delete(fmt.Sprintf("/admin/users/%d", created.ID)).AssertRedirectToRoute("admin.users")
 	client.AssertDatabaseMissing("users", db.Values{"id": created.ID})
+}
+
+func TestAdminRotatesAPIKeyAndReceivesNewKeyWithoutPasswordPrompt(t *testing.T) {
+	client := tests.New(t)
+	api := client.NewBrowser()
+	operator := client.Create(factories.User.State(factories.Admin))
+	target := client.Create(factories.User)
+	path := fmt.Sprintf("/admin/users/%d/api-key", target.ID)
+	client = client.ActingAs(&operator)
+	client.Get("/admin/users").AssertProp("users.0.id", target.ID).AssertProp("users.0.can_rotate_api_key", true)
+	response := client.PostJSON(path, nil).AssertOK().AssertHeader("Cache-Control", "private, no-store")
+	rotated := client.Find[models.User](target.ID).APIKey
+	response.AssertJSONPath("apiKey", rotated).AssertDontSee(target.APIKey)
+	client.Get("/admin/users").AssertDontSee(target.APIKey).AssertDontSee(rotated)
+	api.Get("/api?t=search&apikey=" + url.QueryEscape(target.APIKey)).AssertUnauthorized()
+	api.Get("/api?t=search&apikey=" + url.QueryEscape(rotated)).AssertOK()
+	client.PostJSON(fmt.Sprintf("/admin/users/%d/api-key", operator.ID), nil).AssertForbidden()
+	client.AssertDatabaseHas("users", db.Values{"id": operator.ID, "api_key": operator.APIKey})
+}
+
+func TestAdminCannotRotateKeysForInactiveUsersOrDuringTwoFactorReenrollment(t *testing.T) {
+	client := tests.New(t)
+	operator := client.Create(factories.User.State(factories.Admin))
+	client = client.ActingAs(&operator)
+	for _, changes := range []db.Values{{"active": false}, {"must_reenroll_two_factor": true}} {
+		target := client.Create(factories.User)
+		if err := model.Update(client.Context(), &target, changes); err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/admin/users/%d/api-key", target.ID)
+		client.Get("/admin/users").AssertProp("users.0.id", target.ID).AssertProp("users.0.can_rotate_api_key", false)
+		client.PostJSON(path, nil).AssertNotFound()
+		client.AssertDatabaseHas("users", db.Values{"id": target.ID, "api_key": target.APIKey})
+	}
 }
 
 func TestAdminAssistedRecoveryRequiresPasswordAndIdentityVerification(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/admin"
+	"app/handlers/adminapikey"
 	"app/handlers/admincleanup"
 	"app/handlers/adminmoderation"
 	"app/handlers/adminrecovery"
@@ -21,6 +22,7 @@ func Admin(route *routing.Router) {
 	protected.Get("/", admin.Show).Name("admin.index")
 	protected.Get("/users", adminusers.Index).Name("admin.users")
 	protected.Post("/users", adminusers.Store).Name("admin.users.store")
+	protected.Post("/users/{user}/api-key", adminapikey.Update).Middleware(privateResponse{}).Name("admin.users.api-key.update")
 	protected.Delete("/users/{user}", adminusers.Destroy).Name("admin.users.destroy")
 	protected.Get("/moderation", adminmoderation.Index).Name("admin.moderation")
 	protected.Get("/cleanup", admincleanup.Show).Name("admin.cleanup")

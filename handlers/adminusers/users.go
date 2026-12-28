@@ -33,6 +33,7 @@ type userRow struct {
 	TwoFactorEnabled      bool   `json:"two_factor_enabled"`
 	MustReenrollTwoFactor bool   `json:"must_reenroll_two_factor"`
 	CanDelete             bool   `json:"can_delete"`
+	CanRotateAPIKey       bool   `json:"can_rotate_api_key"`
 	CanRecover            bool   `json:"can_recover"`
 }
 
@@ -64,6 +65,12 @@ func Index(r *web.Request) *web.Response {
 		user.CanDelete, err = auth.Can(r, models.AdminDeleteUser(user.ID))
 		if err != nil {
 			return web.Fail(err)
+		}
+		if user.Active && !user.MustReenrollTwoFactor {
+			user.CanRotateAPIKey, err = auth.Can(r, models.AdminRotateAPIKey(user.ID))
+			if err != nil {
+				return web.Fail(err)
+			}
 		}
 		if user.Active && user.HasPassword {
 			user.CanRecover, err = auth.Can(r, models.AdminRecoverTwoFactor(user.ID))

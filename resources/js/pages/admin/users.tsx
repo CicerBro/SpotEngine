@@ -1,9 +1,10 @@
-import { Form, Link, router } from '@inertiajs/react';
-import { Search, ShieldOff, Trash2, UserPlus, X } from 'lucide-react';
+import { Form, Link, router, useHttp } from '@inertiajs/react';
+import { KeyRound, Search, ShieldOff, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccountField, focusFirstInvalid } from '@/components/account-field';
 import { AdminPagination, type AdminPaginationProps } from '@/components/admin-pagination';
 import { ConfirmDialog, useDialogLightDismiss } from '@/components/confirm-dialog';
+import { CopyButton } from '@/components/copy-button';
 import { AdminLayout } from '@/layouts/admin-layout';
 
 type User = {
@@ -17,6 +18,7 @@ type User = {
     two_factor_enabled: boolean;
     must_reenroll_two_factor: boolean;
     can_delete: boolean;
+    can_rotate_api_key: boolean;
     can_recover: boolean;
 };
 
@@ -148,10 +150,81 @@ function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => 
     );
 }
 
+function RotateKeyDialog({ user, onClose }: { user: User; onClose: () => void }) {
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    const titleId = useId();
+    const { post, processing, response } = useHttp<Record<string, never>, { apiKey: string }>({});
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        dialogRef.current?.showModal();
+    }, []);
+
+    async function rotate() {
+        setFailed(false);
+        try {
+            await post(`/admin/users/${user.id}/api-key`);
+        } catch {
+            setFailed(true);
+        }
+    }
+
+    return (
+        <dialog
+            ref={dialogRef}
+            className="confirm-dialog"
+            aria-labelledby={titleId}
+            onCancel={(event) => {
+                if (processing) event.preventDefault();
+            }}
+            onClose={onClose}
+        >
+            <div className="confirm-dialog-body">
+                <h1 id={titleId} className="wrap-anywhere" aria-live="polite">
+                    {response ? `New API key for @${user.username}` : `Rotate API key for @${user.username}?`}
+                </h1>
+                {response ? (
+                    <>
+                        <code className="bg-canvas border-line rounded-lg border p-3 text-sm break-all select-all">
+                            {response.apiKey}
+                        </code>
+                        <p>Copy this key before closing. The old key no longer works.</p>
+                    </>
+                ) : (
+                    <p>The current key will stop working immediately. Any clients using it will need the new key.</p>
+                )}
+                {failed && (
+                    <div className="form-error" role="alert">
+                        Couldn’t confirm the rotation. Check your connection before trying again.
+                    </div>
+                )}
+                <div className="confirm-dialog-actions">
+                    <button
+                        className="btn"
+                        type="button"
+                        disabled={processing}
+                        onClick={() => dialogRef.current?.close()}
+                    >
+                        {response ? 'Close' : 'Cancel'}
+                    </button>
+                    {response ? (
+                        <CopyButton value={response.apiKey} label="Copy key" className="btn btn-primary" />
+                    ) : (
+                        <button className="btn btn-danger" type="button" disabled={processing} onClick={rotate}>
+                            {processing ? 'Rotating…' : 'Rotate API key'}
+                        </button>
+                    )}
+                </div>
+            </div>
+        </dialog>
+    );
+}
+
 export default function Users({ users, search, previous, next }: UsersProps) {
     const searchId = useId();
     const [searchQuery, setSearchQuery] = useState(search);
     const [createOpen, setCreateOpen] = useState(false);
+    const [pendingRotation, setPendingRotation] = useState<User | null>(null);
     const [pendingDelete, setPendingDelete] = useState<User | null>(null);
     const [deletingId, setDeletingId] = useState<number | null>(null);
 
@@ -242,7 +315,7 @@ export default function Users({ users, search, previous, next }: UsersProps) {
                             <tbody>
                                 {users.map((user) => {
                                     const security = securityStatus(user);
-                                    const hasActions = user.can_recover || user.can_delete;
+                                    const hasActions = user.can_recover || user.can_rotate_api_key || user.can_delete;
                                     return (
                                         <tr key={user.id}>
                                             <th scope="row">
@@ -288,15 +361,27 @@ export default function Users({ users, search, previous, next }: UsersProps) {
                                                                 <ShieldOff size={14} aria-hidden="true" /> Recover 2FA
                                                             </Link>
                                                         )}
+                                                        {user.can_rotate_api_key && (
+                                                            <button
+                                                                className="btn size-9 p-0"
+                                                                type="button"
+                                                                onClick={() => setPendingRotation(user)}
+                                                                title="Rotate API key"
+                                                                aria-label={`Rotate API key for ${user.username}`}
+                                                            >
+                                                                <KeyRound size={16} aria-hidden="true" />
+                                                            </button>
+                                                        )}
                                                         {user.can_delete && (
                                                             <button
-                                                                className="btn btn-danger"
+                                                                className="btn btn-danger size-9 p-0"
                                                                 type="button"
+                                                                title="Delete account"
                                                                 aria-label={`Delete ${user.username}`}
                                                                 disabled={deletingId === user.id}
                                                                 onClick={() => setPendingDelete(user)}
                                                             >
-                                                                <Trash2 size={14} aria-hidden="true" /> Delete
+                                                                <Trash2 size={16} aria-hidden="true" />
                                                             </button>
                                                         )}
                                                     </div>
@@ -316,6 +401,7 @@ export default function Users({ users, search, previous, next }: UsersProps) {
             </section>
 
             <CreateAccountDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+            {pendingRotation && <RotateKeyDialog user={pendingRotation} onClose={() => setPendingRotation(null)} />}
 
             <ConfirmDialog
                 open={pendingDelete !== null}
