@@ -1,0 +1,43 @@
+name: Go tests and build
+
+on:
+    push:
+        branches: [laravel-go, master]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: go-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    test:
+        runs-on: ubuntu-latest
+        services:
+            db:
+                image: postgres:19
+                env:
+                    POSTGRES_DB: spotengine_test
+                    POSTGRES_PASSWORD: localtest
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres -d spotengine_test"
+                    --health-interval 3s
+                    --health-timeout 3s
+                    --health-retries 20
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-go@v6
+              with:
+                  go-version: '1.27.5'
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: '26'
+                  cache: npm
+            - run: scripts/ci.sh
+              env:
+                  DATABASE_URL: postgres://postgres:localtest@127.0.0.1:5432/spotengine_test?sslmode=disable
+            - run: git diff --exit-code -- categories

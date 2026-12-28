@@ -1,0 +1,236 @@
+package newznab
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"app/spotnet"
+)
+
+type Action string
+
+const (
+	Caps     Action = "caps"
+	Search   Action = "search"
+	TVSearch Action = "tvsearch"
+	Movie    Action = "movie"
+	Music    Action = "music"
+	Details  Action = "details"
+	Get      Action = "get"
+
+	DefaultLimit = 50
+	MaxLimit     = 100
+)
+
+type Field string
+
+const (
+	Title       Field = "title"
+	Description Field = "description"
+	Both        Field = "both"
+)
+
+type Parameters struct {
+	Query  string `json:"q"`
+	Field  string `json:"field"`
+	Cat    string `json:"cat"`
+	ID     string `json:"id"`
+	Limit  *int   `json:"limit"`
+	Offset int    `json:"offset"`
+
+	Season   string `json:"season"`
+	Episode  string `json:"ep"`
+	TVDBID   string `json:"tvdbid"`
+	TVmazeID string `json:"tvmazeid"`
+	IMDbID   string `json:"imdbid"`
+	TMDBID   string `json:"tmdbid"`
+
+	Artist string `json:"artist"`
+	Album  string `json:"album"`
+}
+
+type SearchOptions struct {
+	Text             string
+	Field            Field
+	AdditionalText   []string
+	TextVariants     []string
+	CategoryRoot     int
+	Categories       []int
+	IdentifierGroups [][]string
+	Offset           int
+	Limit            int
+}
+
+func (p Parameters) SearchOptions(action Action) (SearchOptions, error) {
+	options := SearchOptions{
+		Text:   strings.TrimSpace(p.Query),
+		Field:  Field(strings.TrimSpace(p.Field)),
+		Offset: max(0, p.Offset),
+		Limit:  DefaultLimit,
+	}
+	switch options.Field {
+	case "":
+		options.Field = Both
+		if action == Movie || action == TVSearch {
+			options.Field = Title
+		}
+	case Title, Description, Both:
+	default:
+		return SearchOptions{}, fmt.Errorf("Invalid field parameter")
+	}
+
+	if p.Limit != nil {
+		options.Limit = min(MaxLimit, max(1, *p.Limit))
+	}
+
+	if categoryList := strings.TrimSpace(p.Cat); categoryList != "" {
+		seen := make(map[int]struct{})
+		for category := range strings.SplitSeq(categoryList, ",") {
+			id, err := strconv.Atoi(strings.TrimSpace(category))
+			if err != nil || id < 1 {
+				return SearchOptions{}, fmt.Errorf("Invalid cat parameter")
+			}
+			if _, alreadySeen := seen[id]; !alreadySeen {
+				seen[id] = struct{}{}
+				options.Categories = append(options.Categories, id)
+			}
+		}
+	}
+
+	var identifiers []identifierInput
+	switch action {
+	case Movie:
+		options.CategoryRoot = 2000
+		identifiers = []identifierInput{
+			{parameter: "imdbid", value: p.IMDbID, providers: []string{"imdb"}},
+			{parameter: "tmdbid", value: p.TMDBID, providers: []string{"tmdb_movie", "tmdb"}},
+		}
+	case TVSearch:
+		options.CategoryRoot = 5000
+		identifiers = []identifierInput{
+			{parameter: "tvdbid", value: p.TVDBID, providers: []string{"tvdb"}},
+			{parameter: "tvmazeid", value: p.TVmazeID, providers: []string{"tvmaze"}},
+			{parameter: "tmdbid", value: p.TMDBID, providers: []string{"tmdb_tv", "tmdb"}},
+		}
+
+		var err error
+		options.TextVariants, err = tvVariants(p.Season, p.Episode)
+		if err != nil {
+			return SearchOptions{}, err
+		}
+	case Music:
+		options.CategoryRoot = 3000
+		for _, term := range []string{p.Artist, p.Album} {
+			if term = strings.TrimSpace(term); term != "" {
+				options.AdditionalText = append(options.AdditionalText, term)
+			}
+		}
+	}
+
+	for _, identifier := range identifiers {
+		if strings.TrimSpace(identifier.value) == "" {
+			continue
+		}
+		group, err := identifier.normalized()
+		if err != nil {
+			return SearchOptions{}, err
+		}
+		options.IdentifierGroups = append(options.IdentifierGroups, group)
+	}
+	return options, nil
+}
+
+type identifierInput struct {
+	parameter string
+	value     string
+	providers []string
+}
+
+func (i identifierInput) normalized() ([]string, error) {
+	digits := strings.TrimSpace(i.value)
+	if i.parameter == "imdbid" {
+		digits = strings.TrimPrefix(strings.ToLower(digits), "tt")
+	}
+	group := make([]string, 0, len(i.providers))
+	for _, provider := range i.providers {
+		value := spotnet.NormalizeIdentifier(provider, digits)
+		if value == "" {
+			return nil, fmt.Errorf("Invalid %s parameter", i.parameter)
+		}
+		group = append(group, value)
+	}
+	return group, nil
+}
+
+func tvVariants(seasonInput, episodeInput string) ([]string, error) {
+	season, err := tvNumber("season", seasonInput)
+	if err != nil {
+		return nil, err
+	}
+	episode, err := tvNumber("ep", episodeInput)
+	if err != nil {
+		return nil, err
+	}
+	if season == nil && episode == nil {
+		return nil, nil
+	}
+
+	var variants []string
+	switch {
+	case season != nil && episode != nil:
+		variants = []string{
+			fmt.Sprintf("S%02dE%02d", *season, *episode),
+			fmt.Sprintf("S%dE%d", *season, *episode),
+			fmt.Sprintf("S%02dE%d", *season, *episode),
+			fmt.Sprintf("S%dE%02d", *season, *episode),
+		}
+	case season != nil:
+		variants = []string{
+			fmt.Sprintf("S%02d", *season), fmt.Sprintf("S%d", *season),
+			fmt.Sprintf("S%02dE*", *season), fmt.Sprintf("S%dE*", *season),
+		}
+	default:
+		variants = []string{fmt.Sprintf("E%02d", *episode), fmt.Sprintf("E%d", *episode)}
+	}
+
+	for _, label := range [...]struct{ season, episode string }{
+		{"Season", "Episode"},
+		{"Seizoen", "Aflevering"},
+		{"Staffel", "Folge"},
+		{"Saison", "Épisode"},
+		{"Saison", "Episode"},
+		{"Temporada", "Episodio"},
+		{"Temporada", "Episódio"},
+	} {
+		var parts []string
+		if season != nil {
+			parts = append(parts, fmt.Sprintf("%s %d", label.season, *season))
+		}
+		if episode != nil {
+			parts = append(parts, fmt.Sprintf("%s %d", label.episode, *episode))
+		}
+		variants = append(variants, strings.Join(parts, " "))
+	}
+
+	unique := make([]string, 0, len(variants))
+	for _, variant := range variants {
+		if !slices.Contains(unique, variant) {
+			unique = append(unique, variant)
+		}
+	}
+	return unique, nil
+}
+
+func tvNumber(parameter, value string) (*uint64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	number, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("Invalid %s parameter", parameter)
+	}
+	return &number, nil
+}

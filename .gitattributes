@@ -1,12 +1,6 @@
 * text=auto eol=lf
 
-*.blade.php diff=html
 *.css diff=css
+*.go diff=golang
 *.html diff=html
 *.md diff=markdown
-*.php diff=php
-Dockerfile.prod linguist-language=Dockerfile
-
-/.github export-ignore
-CHANGELOG.md export-ignore
-.styleci.yml export-ignore

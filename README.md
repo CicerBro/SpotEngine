@@ -1,318 +1,212 @@
 # SpotEngine
 
-A modern Spotnet web client built on Laravel 13 with PostgreSQL and a Newznab-compatible API.
+SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL. Browse spots in your browser, download NZB files, or connect a Newznab client such as Sonarr or Radarr.
 
-![SpotEngine browsing interface with fictional release names and color-coded categories](.github/screenshot.jpg)
+![SpotEngine showing recent spots, category filters, search and NZB downloads](.github/screenshot.png)
 
-*Example listings use fictional names and metadata.*
+*The screenshot uses fictional listings.*
 
 ## Why SpotEngine?
 
-[Spotweb](https://github.com/spotweb/spotweb) is a great piece of software, but years of incremental development have made the codebase increasingly difficult to work with. It carries legacy PHP patterns, a complex data model, and performance trade-offs that were fine at the time but show their age today. The developers seem unwilling to properly improve things, hence SpotEngine was born.
-
-SpotEngine aims to provide the same core experience, browsing and downloading Spotnet spots, with a clean, modern codebase that is a joy to work on:
-
-- **Modern UI**: Tailwind CSS v4, responsive layout, and a straightforward browsing experience for spots and categories.
-- **Laravel 13**: modern conventions, first-class tooling, expressive APIs. Optionally with Laravel Octane and FrankenPHP for even better performance.
-- **PostgreSQL**: JSONB with GIN indexes for subcategory filtering, dedicated `tsvector`/`tsquery` full-text search indexes for title, description, and combined title+description search, a composite btree index on `(spot_posted_at, id)` for fast listing pagination, and a partial btree index for the unenriched spot backlog
-- **Newznab-compatible API**: Can be used with tools like Sonarr, Radarr, and similar automation software.
-- **Extensible search**: `SearchDriver` contract with PostgreSQL full-text search by default and optional Manticore for larger installations.
-- **Redis caching**: categories cached in Redis, NZB/image files cached to disk with a configurable pruning schedule
-- **Parallel NNTP**: Concurrent NNTP connections for fast header retrieval. Initial full scan can be done in under 5 minutes on an Apple M1 Pro.
-- **Two-phase spot retrieval**: Initial scan uses XOVER for fast bulk indexing so the app is usable right away. Enrichment fills in the rest via HEAD requests in the background. See [Spot Retrieval](#spot-retrieval) for details.
+- **Browse by category.** Narrow down results by format, genre, language or platform. Switch to unread spots to see what's new since your last visit.
+- **Search titles and descriptions.** PostgreSQL handles full-text search and category filters. The browser and Newznab API use the same catalog.
+- **Start browsing during the first scan.** SpotEngine lists recent posts first and fills in descriptions, images and NZB links in the background.
+- **Share an installation.** Each user gets a separate API key, read history and optional two-factor authentication.
+- **Run it with Docker Compose.** One application image runs the website, scheduler and mail worker. PostgreSQL also handles the queue, sessions and cache.
 
 ## Requirements
 
-- PHP 8.6+
-- [PostgreSQL](https://www.postgresql.org/) 16+ (PostgreSQL 18 is used by Docker and CI and is the recommended database)
-- A Redis-compatible server [Valkey](https://valkey.io/) or Redis)
-- [Bun](https://bun.sh) for front-end tooling
+- Docker with the Compose plugin, or [Go and Node.js](#run-from-source) for a native build.
+- A Usenet provider with NNTP access to the `free.pt` group. Check your provider's TLS port and connection limit.
+- An NZB downloader, such as SABnzbd or NZBGet, if you want to download the files described by an NZB.
 
-## Setup
+## Install with Docker Compose
 
-```bash
-composer run setup
+Run these commands from the repository root. Compose builds the frontend and Go application and starts PostgreSQL 19 for you.
+
+### 1. Configure SpotEngine
+
+```sh
+cp -n .env.example .env
+chmod 600 .env
+docker compose build http
+docker compose run --rm --no-deps -T http key:generate --show
 ```
 
-This installs dependencies, generates an application key, runs migrations, and builds frontend assets.
+On a new installation, paste the entire printed value, including `base64:`, into `APP_KEY` in `.env`. Keep that key private and back it up. If you already have an application key, keep it.
 
-`APP_KEY` is required for every Laravel installation. It is used to encrypt sessions, cookies, and other secure payloads. If `APP_KEY` is missing, encryption features fail; if it changes after data is written, existing encrypted data becomes unreadable.
-
-## Docker
-
-Use Docker Compose with FrankenPHP/PostgreSQL/Valkey:
-
-- See [DOCKER.md](DOCKER.md)
-
-Both Docker images use FrankenPHP with PHP 8.6.
-
-## Development
-
-### How to get started
-
-1. **Configure `.env`**: Copy `.env.example` to `.env` and fill in your database, Redis/Valkey, and NNTP settings (see [Configuration](#configuration)).
-2. **Install PHP dependencies**:
-    ```bash
-    composer install
-    ```
-3. **Install frontend dependencies**:
-    ```bash
-    bun install
-    ```
-4. **Generate an app key** (if `APP_KEY` is empty):
-    ```bash
-    php artisan key:generate
-    ```
-5. **Run migrations and seed**:
-    ```bash
-    php artisan migrate:fresh --seed
-    ```
-6. **Create the first administrator**:
-    ```bash
-    php artisan spot:admin:create
-    ```
-    The command prompts for unique credentials and refuses to run after an administrator exists.
-
-Then start the stack:
-
-```bash
-composer run dev
-```
-
-This starts the Laravel dev server, queue worker, Pail log viewer, and Vite, all in one terminal.
-
-### Optional: Laravel Octane (FrankenPHP)
-
-The app can run with or without [Laravel Octane](https://laravel.com/docs/octane). The default `composer run dev` uses the standard `php artisan serve`; no Octane is required.
-
-To use Octane with FrankenPHP for higher throughput (app kept in memory between requests):
-
-```bash
-composer run dev:octane
-```
-
-That runs the same stack (queue, Pail, Vite) but serves the app via `php artisan octane:start --watch` (FrankenPHP). FrankenPHP includes Caddy, so Octane can serve traffic directly; add an external reverse proxy and/or process manager only if your deployment requires it. See `config/octane.php` and the [Octane docs](https://laravel.com/docs/octane).
-
-**When using Octane:**
-
-- Keep sessions in `database` or `redis` (not `file`).
-- Redis remains the default cache store. Optionally set `CACHE_STORE=octane` in `.env` for in-memory cache. Octane as a cache store does not work with FrankenPHP, only Swoole or OpenSwoole. By default this project uses FrankenPHP.
-- Optional env: `OCTANE_SERVER` (default `frankenphp`), `OCTANE_HTTPS` for generated URLs.
-
-### Developing with Docker and Laravel Sail
-
-SpotEngine ships with a FrankenPHP-based Docker Compose stack (`app`, `pgsql`, `valkey`, and an optional `vite` profile). Full setup, production-like mode, and Octane overrides are documented in [DOCKER.md](DOCKER.md).
-
-[Laravel Sail](https://laravel.com/docs/sail) is included as a convenience wrapper around that stack. **Do not run `sail:install`** — it would replace the FrankenPHP setup. Sail is already wired via `.env`:
+Enter your provider's details in the same file. For example, a plan with 20 available connections could use these settings.
 
 ```dotenv
-APP_SERVICE=app
-APP_USER=root
+NNTP_HOST=news.example.com
+NNTP_PORT=563
+NNTP_TLS=true
+NNTP_USERNAME=your-username
+NNTP_PASSWORD=your-password
+NNTP_CONNECTIONS=20
+NNTP_WEB_CONNECTIONS=4
 ```
 
-Start the stack and run Artisan from the host:
+The four web connections are part of the total. Leave room for any other clients sharing your Usenet account. See [`.env.example`](.env.example) for fallback provider settings and all other options.
 
-```bash
-./vendor/bin/sail up -d
-./vendor/bin/sail artisan migrate --seed
-./vendor/bin/sail psql
+The sample database password is for local use. For a server installation, read [Hosting SpotEngine](#hosting-spotengine) before starting PostgreSQL for the first time.
+
+### 2. Create the database and administrator
+
+```sh
+docker compose up -d --wait db
+docker compose run --rm http migrate --force
+docker compose run --rm http spot:admin:create
 ```
 
-Add a shell alias if you prefer: `alias sail='./vendor/bin/sail'`.
+The last command prompts for your username, display name, email and password. Run it before anyone registers. Public registration is closed by default.
 
-#### Pick a workflow
+### 3. Start the website and retrieve your first spots
 
-| Workflow             | Start with                          | Run PHP/Artisan on             |
-| -------------------- | ----------------------------------- | ------------------------------ |
-| **Native (default)** | `composer run dev`                  | Host                           |
-| **Infra only**       | `docker compose up -d pgsql valkey` | Host (`composer run dev`)      |
-| **Full Docker**      | `sail up -d`                        | Container (`sail artisan ...`) |
-
-The **infra-only** workflow is the least fragile hybrid: PostgreSQL and Valkey run in Docker (your DB editor connects to `127.0.0.1:5432`), while PHP, the queue worker, Pail, and Vite stay on the host via `composer run dev`.
-
-#### How hybrid networking works in development (optional)
-
-Docker service names (`pgsql`, `valkey`) only resolve **inside** the Compose network. Your host cannot look up `valkey` by DNS.
-
-For hybrid dev, keep **localhost addresses in `.env`** for anything the host runs:
-
-```dotenv
-DB_HOST=127.0.0.1
-DB_PORT=5432
-REDIS_HOST=127.0.0.1
-REDIS_PORT=6379
+```sh
+docker compose up -d --no-build --wait http scheduler mail
+docker compose exec http ./app spot:retrieve --initial-scan
 ```
 
-`compose.yml` forwards those ports to the host (`5432`, `6379`), so native PHP, your DB editor, and `redis-cli` all connect via `127.0.0.1`.
+Open [http://localhost:8000](http://localhost:8000) and sign in. The first scan reads up to 10,000 recent article numbers. Some articles are moderation messages or incomplete posts, so the number of listings will be lower.
 
-When the `app` container runs, Compose **overrides** the hostnames for container networking only:
+The scheduler checks for new spots every 15 minutes and fills in missing details every five minutes. Leave it running. To check progress, open **Admin** or run `docker compose logs -f scheduler`.
 
-```yaml
-environment:
-    DB_HOST: pgsql
-    REDIS_HOST: valkey
+## Spot retrieval
+
+In a terminal, `spot:retrieve` shows the current article range and `spot:enrich` shows the batch's position in the run. Both advance the processed count after each batch commits. The average speed and ETA appear after the first commit. The ETA covers the current run, including any `--limit`. Enrichment estimates the remaining queue from pending spots and due retries at startup, plus failed spots if you pass `--retry-failed`.
+
+Both commands show the current NNTP connection limit and report changes as other commands start or stop. With 20 connections and four reserved for web requests, one background command can use up to 16. Two active background commands get eight each. Retrieval checks the group across the pool, splits each batch into non-overlapping XOVER ranges and fetches them in parallel. The checkpoint advances only after the whole batch commits. Enrichment distributes HEAD requests across the pool. `NNTP_PIPELINE=true` lets each connection send up to ten HEAD requests at once. It has no effect on XOVER.
+
+Retrieval reuses each connection's group selection for up to a minute. New and replacement connections select the group before fetching articles. Once the current batch finishes using the connections, retrieval can fetch one batch ahead while PostgreSQL writes the current batch. Writes stay in order. If you interrupt the scan, it resumes at the first uncommitted range.
+
+Enrichment selects the next spots while the current HEAD requests are in flight. It then fetches one batch ahead while it checks the fallback provider, parses headers and writes the current batch. This works with either setting of `NNTP_PIPELINE`. Interrupted batches stay eligible under the same retry rules. Prefetching alone never consumes a retry attempt.
+
+Use `--batch-size` on either command to override the configured batch size for one run. This sets the total across all workers. For example, `--batch-size=4500` with 18 available connections requests 250 article numbers per worker. The separate `--limit` option caps the whole run, including any prefetched articles.
+
+If a compressed XOVER reply has invalid framing, retrieval discards that connection and retries the affected range on a fresh connection without compression. When some logins time out or hit the provider quota, retrieval continues with the healthy connections and backs off before trying to expand the pool again.
+
+Add `-v` for one progress line per committed batch in logs. Retrieval reports GROUP checks, setup time, XOVER, processing and database writes. Enrichment reports candidate selection, primary HEAD requests (including connection setup), processing (including fallback requests) and database writes. These timings overlap. Both commands calculate speed from elapsed time and committed work.
+
+Forward lag counts new articles. Even with zero lag, the provider may have older history. The backfill count includes all remaining article numbers down to the provider's oldest available number, including gaps.
+
+To index older posts, run a backfill. Each run resumes where the last one stopped.
+
+```sh
+docker compose exec http ./app spot:retrieve --backfill --initial-scan --limit=100000
 ```
 
-So one `.env` file works for both sides: host processes use forwarded ports on localhost; container processes use Docker DNS. Do not set `DB_HOST=pgsql` or `REDIS_HOST=valkey` in `.env` unless you run PHP exclusively inside Docker.
+Keep `--initial-scan` for a fast overview scan. Omit it to fetch full headers during retrieval. If you want to fill in missing details immediately, run `docker compose exec http ./app spot:enrich`.
 
-Start infra without the web container:
+Manual `spot:enrich` runs continue until there are no eligible spots left. Use `--limit=5000` to stop after 5,000 attempts, or `--batch-size=500` to control how many spots commit at a time. The scheduler uses `spot:enrich --scheduled` to apply the configured enrichment limit. Both modes respect the due retry quota and skip exhausted retries unless you pass `--retry-failed`.
 
-```bash
-docker compose up -d pgsql valkey
-composer run dev
+### Admin settings
+
+Open **Admin → Settings** to adjust the two batch sizes, enrichment and retry limits, or the four retention periods. Each manual or scheduled run reads these settings once. A change takes effect on the next run without a restart. Saving a shorter retention period leaves existing data in place until the next daily or manual cleanup. The change history records the administrator, time and previous and new values.
+
+An explicit command flag takes priority over an admin setting. **Reset to default** removes the database override when you save, so that field follows the environment again. The table shows the built-in defaults. Initial scan depth and browser caching remain environment-only.
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `RETRIEVE_INITIAL_ARTICLES` | 10,000 | How far back the first scan starts |
+| `RETRIEVE_BATCH_SIZE` | 500 | Batch size for full retrieval and enrichment. If the overview environment variable is unset, it inherits this environment value |
+| `RETRIEVE_OVERVIEW_BATCH_SIZE` | 4,500 | Article numbers per overview-only batch, including `--initial-scan` |
+| `ENRICH_LIMIT` | 5,000 | Maximum spots to attempt per scheduled enrichment run |
+| `ENRICH_RETRY_LIMIT` | 1,000 | Maximum due retries per manual or scheduled enrichment run |
+| `CACHE_IMAGE_RETENTION_DAYS` | 30 | How long to keep images on the server |
+| `CACHE_IMAGE_BROWSER_DAYS` | 30 | How many days browsers can privately cache spot images. Set to `0` to disable browser caching |
+| `CACHE_NZB_RETENTION_DAYS` | 30 | How long to keep cached NZBs |
+| `DOWNLOAD_RETENTION_DAYS` | 90 | How long to keep download history |
+| `RUN_RETENTION_DAYS` | 90 | How long to keep finished retrieval and enrichment runs |
+
+The scheduler prunes expired files and history daily. Cached files can be fetched again while the provider still has the articles.
+
+### Legacy signatures and moderation
+
+SpotEngine uses [Spotweb's public keys](https://github.com/spotweb/spotweb/blob/a0613bc7562fa9154d3993f3edbeea838b2bfb69/lib/services/Upgrade/Services_Upgrade_Settings.php#L189-L201) in their original roles. Keys 3 and 4 check legacy spot headers. Only key 2 (Team ONG) has global removal authority by default. A personal `DISPOSE` must pass signature and proof-of-work checks and match the verified owner of the target. SpotEngine gives these targets priority within each enrichment queue and still respects retry deadlines and limits.
+
+Self-signed posts (key 7) require proof of work. The SHA-1 digest of the case-sensitive Message-ID including angle brackets must start with two zero bytes. A valid header signature can establish ownership for personal removals even when the XML signature fails. SpotEngine compares full public key fingerprints. A verified XML owner takes precedence, and only verified XML can grant an allowlist exception.
+
+**Authorized removals are permanent.** Legacy signatures carry a risk of forgery. Verification uses OpenSSL 3 or 4 on Linux or Homebrew OpenSSL on macOS. The Docker image includes OpenSSL. Unsupported signatures remain untrusted.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES` | `true` | Verify 384-bit and 512-bit poster signatures for ownership, personal removals and allowlists. The old `SPOTNET_VERIFY_LEGACY_USERS` setting applies only when the new one is unset. |
+| `SPOTNET_MODERATOR_KEYS` | `team-ong` | Use `none` to disable global moderation or a JSON array of trusted public keys to replace the default. An empty environment value takes the default. |
+
+After changing trust settings, replay previously scanned articles and enrich outstanding targets.
+
+```sh
+./app spot:retrieve --replay-moderation
+./app spot:enrich --moderation-only
 ```
 
-#### Cached config and bind mounts
+Replay reads previously scanned overview ranges from newest to oldest on the configured provider and group. It preserves both checkpoints and never imports new spots. It removes matching historical key 7 posts that fail proof of work and rechecks pending or previously unauthorized personal removals against signed original headers. Applied decisions remain permanent. Rerun after interruption. Use `--limit` to restrict the replay to the newest article numbers. Targeted enrichment processes all eligible moderation targets unless you pass `--limit`. The usual retry policy applies.
 
-In dev, the project directory is bind-mounted into the container (`.:/app`). `bootstrap/cache/` is shared between host and container. Running `php artisan config:cache` or `optimize` inside Docker bakes absolute `/app/...` paths into that cache; running Artisan on the host then breaks (and vice versa).
+## Newznab API
 
-**In local development, do not cache config.** If something looks wrong after switching between host and container, run:
+Open **Profile → Manage Newznab API key**, confirm your password and copy your key. In your client, add a **Newznab** indexer using your SpotEngine base URL, the API path `/api` and your personal key. If the client runs in another container, use an address it can reach. Its `localhost` points to the client itself.
 
-```bash
-php artisan optimize:clear          # on the host
-./vendor/bin/sail artisan optimize:clear   # in Docker
+Check available categories at [`/api?t=caps`](http://localhost:8000/api?t=caps). All other actions require the case-sensitive `apikey` parameter.
+
+| Action | Purpose |
+| --- | --- |
+| `search` | Search by text and category |
+| `tvsearch` | Find series, seasons and episodes |
+| `movie` | Find films by title or external ID |
+| `music` | Search the music catalog |
+| `details` | Read a spot's details |
+| `get` | Download its NZB |
+
+External ID searches match identifiers found in the indexed posts. A title search can still find a release when the poster omitted an IMDb, TMDB or TVDB link.
+
+## Hosting SpotEngine
+
+- Set `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL` to the public HTTPS address. The [nginx example](deploy/nginx.conf) proxies requests to port 8000. Set `TRUSTED_PROXIES` to the proxy address seen by SpotEngine. Keep API keys and password reset links out of access logs.
+- Choose a unique `POSTGRES_PASSWORD` before creating the database. Update `DATABASE_URL` for host commands. Compose connects to `db` internally. Set `COMPOSE_DATABASE_URL` explicitly if the password needs URL encoding or you use an external PostgreSQL 19 server.
+- For password reset emails, set `MAILTRAP_API_KEY` and a verified `MAIL_FROM_ADDRESS`. Outside production, set `MAILTRAP_SANDBOX_ID` as well. The mail worker delivers queued messages.
+- To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler mail`.
+- Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly.
+
+### Updating
+
+After pulling the latest code, rebuild the image and update the database before replacing the running services.
+
+```sh
+docker compose build http
+docker compose run --rm http migrate --force
+docker compose exec mail ./app queue:restart
+docker compose up -d --no-build --wait http scheduler mail
+docker compose ps
 ```
 
-## Configuration
+Check [`/ready`](http://localhost:8000/ready) to confirm the website can reach the database and find its tables.
 
-Copy `.env.example` to `.env` and fill in:
+## Run from source
 
-| Variable                             | Description                                                                                                                              |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_KEY`                            | Required Laravel encryption key                                                                                                          |
-| `DB_*`                               | PostgreSQL connection                                                                                                                    |
-| `REDIS_*`                            | Redis connection (`REDIS_CACHE_DB` defaults to `1`)                                                                                      |
-| `NNTP_HOST`, `NNTP_PORT`, `NNTP_SSL` | Usenet server; defaults are TLS on port `563`                                                                                            |
-| `NNTP_TLS_VERIFY`                    | Verify the NNTP server certificate (default `true`)                                                                                      |
-| `NNTP_USERNAME`, `NNTP_PASSWORD`     | Usenet credentials                                                                                                                       |
-| `NNTP_CONNECTIONS`                   | Parallel connection count (default `20`)                                                                                                 |
-| `SEARCH_DRIVER`                      | `database` (default) or `manticore`                                                                                                      |
-| `CACHE_NZB_RETENTION_DAYS`           | Days to keep cached NZB files before pruning (default `30`)                                                                              |
-| `CACHE_IMAGE_RETENTION_DAYS`         | Days to keep cached images before pruning (default `30`)                                                                                 |
-| `REGISTRATION_OPEN`                  | Allow new user registrations (default `false`)                                                                                           |
-| **Optional (Octane)**                |                                                                                                                                          |
-| `OCTANE_SERVER`                      | Octane server: `frankenphp` (default), `roadrunner`, `swoole`                                                                            |
-| `OCTANE_HTTPS`                       | Set to `true` when serving over HTTPS so URLs use `https://`                                                                             |
-| `CACHE_STORE`                        | Set to `octane` when using Octane for in-memory cache [optional, requires Swoole](https://laravel.com/docs/13.x/octane#the-octane-cache) |
+Use Go 1.27.5, Node.js 26 with npm and PostgreSQL 19. The commands below use Compose for PostgreSQL only. Configure your NNTP settings as described above.
 
-## Spot Retrieval
-
-Spot fetching uses a two-phase approach:
-
-### 1. Initial scan (`--initial-scan`)
-
-Run once when setting up a new instance:
-
-```bash
-php artisan spot:retrieve --initial-scan
+```sh
+cp -n .env.example .env
+chmod 600 .env
+docker compose up -d --wait db
+npm ci
+npm run build
+./app key:generate
+./app migrate
+./app spot:admin:create
+./app spot:retrieve --initial-scan
+./app
 ```
 
-Uses XOVER to bulk-index spots in parallel. With the default configuration, forward ranges are processed newest-first so recent spots become available first. The forward checkpoint is committed only after the complete range succeeds, preventing an interrupted run from skipping older batches. Spots are immediately browsable with their core metadata: title, category, size, and poster. Descriptions, images, NZB segments, and signature verification are not yet populated (see below).
+Skip key generation and administrator creation on an existing installation. Run `./app schedule:work` and `./app queue:work` in separate terminals for background retrieval and email.
 
-NNTP Pipelining could further speed this up but during development there were some provider issues so this is on the backburner for now.
-
-### 2. Enrichment (`spot:enrich`)
-
-After the initial scan, run the enrich command to fill in the full X-XML data for all indexed spots:
-
-```bash
-php artisan spot:enrich
-```
-
-This fetches the `HEAD` for each unenriched spot in parallel and populates descriptions, image references, NZB segments, and verifies RSA signatures. It can run in the background while users are already browsing. When a user opens a spot that hasn't been enriched yet, it is enriched lazily in real time.
-
-### 3. Ongoing retrieval
-
-Once the initial scan and enrichment are done, `spot:retrieve` runs on a schedule (every 15 minutes by default). It uses XOVER to discover new articles, then fetches each matching article's `HEAD` data before committing it. New spots therefore receive full X-XML metadata in one scheduled pass and do not need a separate enrichment run.
-
-## Scheduling
-
-**Important:** Run the initial scan (and optionally enrichment) _before_ setting up the task scheduler. If you add the cron entry first, the scheduled `spot:retrieve` and your manual initial scan will compete because only one can run at a time, so the scheduler will keep skipping until the scan finishes. Do the initial setup first, then add the cron.
-
-SpotEngine uses [Laravel's task scheduler](https://laravel.com/docs/scheduling#running-the-scheduler) for incremental spot retrieval and cache maintenance. To activate it, add a single cron entry on your server:
-
-```
-* * * * * cd /path-to-your-project && php artisan schedule:run >> /dev/null 2>&1
-```
-
-This runs the scheduler every minute, which in turn executes the configured jobs at their defined intervals:
-
-| Command            | Schedule         | Description                                                              |
-| ------------------ | ---------------- | ------------------------------------------------------------------------ |
-| `spot:retrieve`    | Every 15 minutes | Discover and populate new spots                                          |
-| `spot:search-sync` | Every minute     | Reconcile pending spot changes with the configured external search index |
-| `spot:prune-cache` | Daily at 03:00   | Remove cached NZB/image files older than their configured retention      |
-
-### Production processes
-
-Run the web server, scheduler, and any asynchronous queue worker as separately supervised processes:
-
-```bash
-# Run once through cron every minute:
-* * * * * cd /path-to-your-project && php artisan schedule:run >> /dev/null 2>&1
-
-# Keep running under Supervisor, systemd, or your container orchestrator:
-php artisan queue:work --sleep=3 --tries=3 --timeout=90 --max-time=3600
-```
-
-Restart long-running workers after each deployment with `php artisan queue:restart`; restart Octane as well when it serves the application.
-
-## API
-
-SpotEngine exposes a Newznab-compatible API at `/api`. Supported operations:
-
-- `t=caps`: server capabilities
-- `t=search`: general search
-- `t=tvsearch`: TV search with `season`, `ep`, `tvdbid`, `tmdbid`, and `tvmazeid`
-- `t=movie`: movie search with `q`, `imdbid`, and `tmdbid`
-- `t=details`: spot details
-- `t=get`: download NZB
-
-Search responses honor arbitrary `offset` values and limits up to 100. Authenticate with `?apikey=YOUR_KEY`; API keys are shown on the profile page. Requests are limited to 60 per minute per user or guest IP by default.
-
-### TV and movie search
-
-`tvsearch` and `movie` accept external IDs (`tvmazeid`, `tvdbid`, `tmdbid`, `imdbid`) in addition to text queries. Season and episode filters expand into common title patterns (for example `S05`, `Season 5`, `Seizoen 5`).
-
-External IDs are **not** resolved through IMDb, TVmaze, TVDB, or TMDB APIs today. Instead, the API looks for identifier strings already present in a spot's `website`, `description`, or `title` (for example `tvmaze.com/shows/12345`, `thetvdb.com/series/67890`, or `tt1234567`). A release titled `Suits - Seizoen 5` with no linked metadata will not match `tvmazeid`, even if Sonarr knows the show ID.
-
-This is a known limitation. See [TODO](#todo) for planned improvements: either maintain a local show/movie reference table keyed by external IDs, or resolve titles from provider APIs at search time (Spotweb-style) and search on those.
-
-Downloaded spots are recorded in `user_downloads`. Saved filters, excluded-subcategory filtering, and watchlists are intentionally not exposed in the UI until complete product behavior exists; the existing tables remain in place for migration compatibility.
+For development, `npm run dev` starts the web server, queue worker and Vite with live reload. Run the scheduler separately. Use `scripts/build.sh` to rebuild only the stripped Go executable.
 
 ## Testing
 
-```bash
-composer test
-```
+Run `scripts/ci.sh` with `DATABASE_URL` set to an isolated PostgreSQL 19 database. The test role needs permission to create temporary databases. The script runs Go tests with the race detector, checks the frontend and builds the application.
 
-Use `composer test` instead of calling `php artisan test` directly. The Composer script clears config cache first, then runs tests, which prevents stale cached config from pointing at your development database.
+## License
 
-Tests run against a dedicated `spotengine_test` PostgreSQL database with `RefreshDatabase`.
-
-If you need to run Artisan directly, clear config first:
-
-```bash
-php artisan config:clear
-php artisan test
-```
-
-## Static Analysis
-
-```bash
-vendor/bin/phpstan analyse --memory-limit=1G
-vendor/bin/rector --dry-run
-```
-
-PHPStan level 5 with Larastan means zero errors expected. Rector is configured for PHP 8.5+ and Laravel best practices (dead code removal, code quality). Run without `--dry-run` to apply changes.
-
-## Code Style
-
-```bash
-vendor/bin/pint
-```
-
-## TODO
-
-- [ ] Comments and reports are not handled; we currently do nothing with them
-- [ ] Properly handle TV and movie API searches — see [TV and movie search](#tv-and-movie-search). Today `tvmazeid`, `tvdbid`, `tmdbid`, and `imdbid` only match when the ID already appears in spot metadata (`website`, `description`, or `title`). Either maintain a local show/movie reference table keyed by external IDs, or resolve titles from provider APIs at search time (Spotweb-style) and use those to search.
+SpotEngine uses the [PolyForm Noncommercial license](LICENSE.md). The [Laravel Go starter license](LICENSE.laravel.md) is included separately.
