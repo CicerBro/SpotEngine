@@ -368,7 +368,7 @@ Report rejected inserts and committed deletions separately for every run. Group 
 
 ### File cache layout
 
-Keep the [two-level hashed layout](https://github.com/CicerBro/SpotEngine/blob/044109b995d54f3a1972cf8e29be304a7e222175/app/Helpers/helpers.php#L29-L35) under `storage/app/cache` on a persistent volume shared by HTTP, precaching and pruning. Derive a stable hexadecimal hash from the media type and public spot UUID. Use the first two characters as separate directories. For a hash beginning with `ab`, the paths are `nzb/a/b/<hash>.nzb.gz` and `images/a/b/<hash>.img`. Store image bytes in their native format. Use one path builder for reads, writes, eviction and pruning. No PHP cache files need to be migrated.
+Store one file per spot and media type under `storage/app/cache` on a persistent volume shared by HTTP, precaching and pruning. Use the lowercase public UUID as the filename. Split its last two characters into directories because UUIDv7 begins with a timestamp. A UUID ending in `ab` uses `nzb/a/b/<uuid>.nzb.gz` and `images/a/b/<uuid>.jpg` for a JPEG. Preserve the native image format and use `.jpg`, `.png`, `.gif`, `.webp` or `.avif`. Use the same path builder for reads, writes, eviction and pruning. Coordinate cache writes and removal with a temporary `.locks/<uuid>.lock` shared by both media types. Remove the file while holding the lock. Pruning clears abandoned UUID locks.
 
 ### Compressed NZB cache
 

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -52,7 +53,7 @@ func TestBrowserNZBEncodingsFallbackAndDeletion(t *testing.T) {
 		AssertHeader("Content-Type", "application/x-nzb").
 		AssertHeader("Content-Encoding", "gzip").
 		AssertHeaderContains("Content-Disposition", ".nzb")
-	cachedPath := singleMediaFile(t, root, "nzb", "*.nzb.gz")
+	cachedPath := singleMediaFile(t, root, "nzb", public, ".nzb.gz")
 	cached, err := os.ReadFile(cachedPath)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +158,7 @@ func checkBrowserImageCache(t *testing.T, client *laraveltest.Client, cacheContr
 			t.Fatal("image response changed native bytes")
 		}
 	}
-	cachedPath := singleMediaFile(t, root, "images", "*.img")
+	cachedPath := singleMediaFile(t, root, "images", public, ".png")
 	stored, err := os.ReadFile(cachedPath)
 	if err != nil || !bytes.Equal(stored, imageData.Bytes()) {
 		t.Fatalf("image was not cached natively: %v", err)
@@ -268,13 +269,47 @@ func mediaSpot(t *testing.T, ctx context.Context, title string, nzb, images []st
 	return id, public
 }
 
-func singleMediaFile(t *testing.T, root, directory, pattern string) string {
+func singleMediaFile(t *testing.T, root, directory, publicID, extension string) string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(root, directory, "?", "?", pattern))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("expected one cached media file: %v, %v", files, err)
+	files, err := filepath.Glob(filepath.Join(root, directory, "?", "?", "*"))
+	want := filepath.Join(root, directory, publicID[34:35], publicID[35:], publicID+extension)
+	if err != nil || len(files) != 1 || files[0] != want {
+		t.Fatalf("expected only %s, got %v, %v", want, files, err)
 	}
-	return files[0]
+	return want
+}
+
+func TestPrecacheUsesSpotUUIDAndNativeJPEG(t *testing.T) {
+	client := tests.Committed(t)
+	ctx := client.Context()
+	var cover bytes.Buffer
+	if err := jpeg.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	server := tests.ServeBodies(t, map[string]string{
+		"cover@example.test": "Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(cover.Bytes()),
+		"nzb@example.test":   mediaFixtureNZB,
+	})
+	service, _, root := installTestDownloads(t, client, server, nil)
+	_, public := mediaSpot(t, ctx, "JPEG", []string{"nzb@example.test"}, []string{"cover@example.test"})
+	counts, err := service.Precache(ctx, downloads.PrecacheOptions{})
+	if err != nil || counts.Images.Cached != 1 || counts.NZB.Cached != 1 {
+		t.Fatalf("precache = %+v, %v", counts, err)
+	}
+	jpg := singleMediaFile(t, root, "images", public, ".jpg")
+	nzb := singleMediaFile(t, root, "nzb", public, ".nzb.gz")
+	got, err := service.Image(ctx, public)
+	if err != nil || got.ContentType != "image/jpeg" || !bytes.Equal(got.Data, cover.Bytes()) || len(server.Requests()) != 2 {
+		t.Fatalf("cached JPEG = %s, requests = %v, err = %v", got.ContentType, server.Requests(), err)
+	}
+	if err := service.Evict(public); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{jpg, nzb} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("evicted file %q still present: %v", path, err)
+		}
+	}
 }
 
 func TestPrecacheCoalescesWithConcurrentDownloads(t *testing.T) {
@@ -316,7 +351,7 @@ func TestPrecacheCoalescesWithConcurrentDownloads(t *testing.T) {
 	if got := primary.Requests(); !slices.Equal(got, []string{id}) {
 		t.Fatalf("concurrent cache misses fetched %v, want one BODY", got)
 	}
-	singleMediaFile(t, root, "nzb", "*.nzb.gz")
+	singleMediaFile(t, root, "nzb", public, ".nzb.gz")
 }
 
 func TestCachePruneChecksGzipIntegrityAndAge(t *testing.T) {
@@ -335,15 +370,7 @@ func TestCachePruneChecksGzipIntegrityAndAge(t *testing.T) {
 			t.Fatal(err)
 		}
 		delivery.Close()
-		files, err := filepath.Glob(filepath.Join(root, "nzb", "?", "?", "*.nzb.gz"))
-		if err != nil || len(files) != i+1 {
-			t.Fatalf("cached media: %v, %v", files, err)
-		}
-		for _, path := range files {
-			if !slices.Contains(paths, path) {
-				paths = append(paths, path)
-			}
-		}
+		paths = append(paths, filepath.Join(root, "nzb", public[34:35], public[35:], public+".nzb.gz"))
 	}
 
 	compressed, err := os.ReadFile(paths[0])
@@ -363,10 +390,8 @@ func TestCachePruneChecksGzipIntegrityAndAge(t *testing.T) {
 		t.Fatalf("pruned NZB count = %d, err = %v", result.NZB, err)
 	}
 	for _, path := range paths {
-		for _, file := range []string{path, path + ".meta"} {
-			if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("prune left cache file %q: %v", file, err)
-			}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("prune left cache file %q: %v", path, err)
 		}
 	}
 }

@@ -114,7 +114,7 @@ func (d *Delivery) Response() *web.Response {
 		WithHeader("X-Content-Type-Options", "nosniff")
 	if d.expanded == nil {
 		response.WithHeader("Content-Encoding", "gzip").
-			WithHeader("Content-Length", strconv.FormatInt(d.entry.meta.Size, 10))
+			WithHeader("Content-Length", strconv.FormatInt(d.entry.info.Size(), 10))
 	}
 	return response
 }
@@ -125,7 +125,7 @@ func (d *Delivery) stream(out io.Writer) error {
 	if d.expanded != nil {
 		_, err = io.Copy(out, io.MultiReader(bytes.NewReader(d.prefix), d.expanded))
 	} else {
-		_, err = io.CopyN(out, d.entry.file, d.entry.meta.Size)
+		_, err = io.CopyN(out, d.entry.file, d.entry.info.Size())
 		if errors.Is(err, io.EOF) {
 			err = errCorrupt
 		}
@@ -156,15 +156,15 @@ func (d *Delivery) stream(out io.Writer) error {
 func (d *Delivery) evictDamaged() {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.ctx), time.Second)
 	defer cancel()
-	path := d.service.cache.path(d.publicID, nzbKind)
-	unlock, err := d.service.cache.lock(ctx, path, true)
+	path := d.entry.file.Name()
+	unlock, err := d.service.cache.lock(ctx, d.publicID, true)
 	if err != nil {
 		return
 	}
 	defer unlock()
 	info, err := os.Lstat(path)
 	if err == nil && os.SameFile(info, d.entry.info) {
-		_ = removeEntry(path)
+		_ = removeFile(path)
 	}
 }
 

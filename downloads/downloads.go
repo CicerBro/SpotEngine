@@ -4,11 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"app/spotnet/media"
@@ -33,11 +34,17 @@ type Config struct {
 	MaxImageBytes    int64
 }
 
+// A large image takes over 100 MB to decode while it is being checked.
+const maxDecodes = 2
+
 type Service struct {
-	config Config
-	cache  fileCache
-	pools  *usenet.Manager
-	enrich func(context.Context, string) (spots.Spot, error)
+	config     Config
+	cache      fileCache
+	pools      *usenet.Manager
+	enrich     func(context.Context, string) (spots.Spot, error)
+	decodes    chan struct{}
+	imageMu    sync.Mutex
+	imageTypes map[[sha256.Size]byte]string
 }
 
 func New(config Config, pools *usenet.Manager, enrich func(context.Context, string) (spots.Spot, error)) *Service {
@@ -53,7 +60,11 @@ func New(config Config, pools *usenet.Manager, enrich func(context.Context, stri
 	if config.MaxImageBytes <= 0 {
 		config.MaxImageBytes = media.MaxImageBytes
 	}
-	return &Service{config: config, cache: fileCache{root: config.Root}, pools: pools, enrich: enrich}
+	return &Service{
+		config: config, cache: fileCache{root: config.Root}, pools: pools, enrich: enrich,
+		imageTypes: make(map[[sha256.Size]byte]string),
+		decodes:    make(chan struct{}, maxDecodes),
+	}
 }
 
 func (s *Service) lookup(ctx context.Context, publicID string) (spots.Spot, error) {
@@ -88,7 +99,7 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 	var image Image
 	entry, _, err := s.openMedia(ctx, spot, imageKind, source.fetch, func(entry *cacheEntry) error {
 		var err error
-		image, err = readImage(entry)
+		image, err = s.readImage(ctx, entry)
 		return err
 	})
 	if err != nil {
@@ -104,69 +115,101 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 	return image, err
 }
 
-func readImage(entry *cacheEntry) (Image, error) {
-	data, err := io.ReadAll(io.LimitReader(entry.file, entry.meta.Size+1))
+func (s *Service) readImage(ctx context.Context, entry *cacheEntry) (Image, error) {
+	data, err := io.ReadAll(io.LimitReader(entry.file, entry.info.Size()+1))
 	if err != nil {
 		return Image{}, err
 	}
-	if int64(len(data)) != entry.meta.Size {
+	if int64(len(data)) != entry.info.Size() {
 		return Image{}, errCorrupt
 	}
-	contentType, err := media.ValidateImage(data)
-	if err != nil {
-		return Image{}, fmt.Errorf("%w: %w", errCorrupt, err)
+	digest := sha256.Sum256(data)
+	s.imageMu.Lock()
+	contentType := s.imageTypes[digest]
+	s.imageMu.Unlock()
+	if contentType == "" {
+		select {
+		case <-ctx.Done():
+			return Image{}, context.Cause(ctx)
+		case s.decodes <- struct{}{}:
+		}
+		contentType, err = media.ValidateImage(data)
+		<-s.decodes
+		if err != nil {
+			return Image{}, errCorrupt
+		}
+		s.rememberImage(digest, contentType)
+	}
+	if filepath.Ext(entry.file.Name()) != imageKind.extension(contentType) {
+		return Image{}, errCorrupt
 	}
 	return Image{Data: data, ContentType: contentType}, nil
 }
 
-func (s *Service) Evict(publicID string) error {
-	var result error
-	for _, kind := range []mediaKind{nzbKind, imageKind} {
-		path := s.cache.path(publicID, kind)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		unlock, err := s.cache.lock(ctx, path, true)
-		cancel()
-		if err == nil {
-			err = removeEntry(path)
-			unlock()
-		}
-		result = errors.Join(result, err)
+// Remember validated bytes across requests without retaining the images themselves.
+func (s *Service) rememberImage(digest [sha256.Size]byte, contentType string) {
+	s.imageMu.Lock()
+	defer s.imageMu.Unlock()
+	if len(s.imageTypes) >= 4096 {
+		clear(s.imageTypes)
 	}
-	return result
+	s.imageTypes[digest] = contentType
+}
+
+func (s *Service) Evict(publicID string) error {
+	if !validCacheID(publicID) {
+		return sql.ErrNoRows
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	unlock, err := s.cache.lock(ctx, publicID, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return errors.Join(
+		removeMedia(s.cache.base(publicID, nzbKind), nzbKind),
+		removeMedia(s.cache.base(publicID, imageKind), imageKind),
+	)
 }
 
 func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind,
-	fetch func(context.Context, []string, mediaKind) ([]byte, error), validate func(*cacheEntry) error,
+	fetch func(context.Context, []string, mediaKind) (payload, error), validate func(*cacheEntry) error,
 ) (*cacheEntry, bool, error) {
 	refs := segmentsFor(spot, kind)
-	if len(refs) == 0 {
+	if len(refs) == 0 || !validCacheID(spot.PublicID) {
 		return nil, false, ErrUnavailable
 	}
-	path := s.cache.path(spot.PublicID, kind)
-	unlock, err := s.cache.lock(ctx, path, true)
+	base := s.cache.base(spot.PublicID, kind)
+	compressed, expanded := s.limits(kind)
+	read := func() (*cacheEntry, error) {
+		for _, format := range kind.formats() {
+			entry, err := openEntry(base+format.extension, compressed, expanded, kind)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if validate != nil {
+				if err := validate(entry); err != nil {
+					_ = entry.file.Close()
+					return nil, err
+				}
+			}
+			return entry, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if entry, err := read(); err == nil {
+		return entry, true, nil
+	}
+
+	unlock, err := s.cache.lock(ctx, spot.PublicID, true)
 	if err != nil {
 		return nil, false, fmt.Errorf("lock media entry: %w", err)
 	}
 	defer unlock()
-
-	read := func() (*cacheEntry, error) {
-		limit, expanded := s.limits(kind)
-		entry, err := openEntry(path, limit, expanded, kind)
-		if err != nil {
-			return nil, err
-		}
-		if entry.meta.PublicID != spot.PublicID || entry.meta.Source != fingerprint(refs) {
-			_ = entry.file.Close()
-			return nil, errCorrupt
-		}
-		if validate != nil {
-			if err := validate(entry); err != nil {
-				_ = entry.file.Close()
-				return nil, err
-			}
-		}
-		return entry, nil
-	}
 	if entry, err := read(); err == nil {
 		return entry, true, nil
 	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorrupt) {
@@ -176,22 +219,29 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 	if err := s.checkVisible(ctx, spot, kind); err != nil {
 		return nil, false, err
 	}
-	if err := removeEntry(path); err != nil {
+	if err := removeMedia(base, kind); err != nil {
 		return nil, false, fmt.Errorf("remove damaged media entry: %w", err)
 	}
 
-	data, err := fetch(ctx, refs, kind)
+	content, err := fetch(ctx, refs, kind)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	compressed, expanded := s.limits(kind)
-	if len(data) == 0 || int64(len(data)) > expanded {
+	if size := int64(len(content.data)); size == 0 || size > expanded {
 		return nil, false, fmt.Errorf("%w: %w", ErrUnavailable, errSize)
 	}
 	if err := s.checkVisible(ctx, spot, kind); err != nil {
 		return nil, false, err
 	}
-	if err := publish(path, spot.PublicID, fingerprint(refs), kind, data, compressed); err != nil {
+	extension := kind.extension(content.contentType)
+	if extension == "" {
+		return nil, false, ErrUnavailable
+	}
+	if kind == imageKind {
+		s.rememberImage(sha256.Sum256(content.data), content.contentType)
+	}
+	path := base + extension
+	if err := publish(path, kind, content.data, compressed); err != nil {
 		if errors.Is(err, errSize) {
 			return nil, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
@@ -199,12 +249,12 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 	}
 	// A moderation transaction may have committed between the first check and rename.
 	if err := s.checkVisible(ctx, spot, kind); err != nil {
-		return nil, false, errors.Join(err, removeEntry(path))
+		return nil, false, errors.Join(err, removeFile(path))
 	}
 
 	entry, err := read()
 	if errors.Is(err, errCorrupt) {
-		err = errors.Join(err, removeEntry(path))
+		err = errors.Join(err, removeFile(path))
 	}
 	return entry, false, err
 }
@@ -247,13 +297,4 @@ func segmentsFor(spot spots.Spot, kind mediaKind) []string {
 		return spot.ImageSegments
 	}
 	return spot.NZBSegments
-}
-
-func fingerprint(refs []string) string {
-	digest := sha256.New()
-	for _, ref := range refs {
-		digest.Write([]byte(ref))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
 }

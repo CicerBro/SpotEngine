@@ -43,12 +43,38 @@ func (s *Service) PruneCache(ctx context.Context) (PruneResult, error) {
 	now := date.Now(ctx)
 	nzbs, err := s.pruneKind(ctx, nzbKind, now, retention(overrides.NZBDays, s.config.NZBRetention))
 	images, imageErr := s.pruneKind(ctx, imageKind, now, retention(overrides.ImageDays, s.config.ImageRetention))
-	return PruneResult{NZB: nzbs, Images: images}, errors.Join(err, imageErr)
+	return PruneResult{NZB: nzbs, Images: images}, errors.Join(err, imageErr, s.cache.pruneLocks(ctx))
+}
+
+// A process that exits abruptly releases its flock but may leave a file behind.
+func (c fileCache) pruneLocks(ctx context.Context) error {
+	files, err := os.ReadDir(filepath.Join(c.root, ".locks"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		id, ok := strings.CutSuffix(file.Name(), ".lock")
+		if !ok || !validCacheID(id) || !file.Type().IsRegular() {
+			continue
+		}
+		unlock, err := c.lock(ctx, id, false)
+		if errors.Is(err, errLocked) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		unlock()
+	}
+	return nil
 }
 
 func (s *Service) pruneKind(ctx context.Context, kind mediaKind, now time.Time, retention time.Duration) (int64, error) {
 	var deleted int64
-	root := filepath.Join(s.cache.root, kind.directory)
+	root := filepath.Join(s.cache.root, string(kind))
 	err := filepath.WalkDir(root, func(path string, file fs.DirEntry, walkErr error) error {
 		if errors.Is(walkErr, fs.ErrNotExist) {
 			return nil
@@ -63,16 +89,7 @@ func (s *Service) pruneKind(ctx context.Context, kind mediaKind, now time.Time, 
 			return nil
 		}
 		base := file.Name()
-		switch {
-		case strings.HasSuffix(base, kind.extension):
-			removed, err := s.pruneEntry(ctx, path, kind, now, retention)
-			if removed {
-				deleted++
-			}
-			return err
-		case strings.HasSuffix(base, kind.extension+manifestSuffix):
-			return s.pruneManifest(ctx, strings.TrimSuffix(path, manifestSuffix))
-		case strings.HasPrefix(base, ".media-"), strings.HasPrefix(base, ".meta-"):
+		if strings.HasPrefix(base, ".media-") {
 			info, err := file.Info()
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
@@ -83,17 +100,29 @@ func (s *Service) pruneKind(ctx context.Context, kind mediaKind, now time.Time, 
 			if info.ModTime().Before(now.Add(-24 * time.Hour)) {
 				return removeFile(path)
 			}
+			return nil
+		}
+		for _, format := range kind.formats() {
+			publicID, ok := strings.CutSuffix(base, format.extension)
+			if !ok || !validCacheID(publicID) {
+				continue
+			}
+			removed, err := s.pruneEntry(ctx, path, publicID, kind, now, retention)
+			if removed {
+				deleted++
+			}
+			return err
 		}
 		return nil
 	})
 	if err != nil {
-		err = fmt.Errorf("prune %s cache: %w", kind.directory, err)
+		err = fmt.Errorf("prune %s cache: %w", string(kind), err)
 	}
 	return deleted, err
 }
 
-func (s *Service) pruneEntry(ctx context.Context, path string, kind mediaKind, now time.Time, retention time.Duration) (bool, error) {
-	unlock, err := s.cache.lock(ctx, path, false)
+func (s *Service) pruneEntry(ctx context.Context, path, publicID string, kind mediaKind, now time.Time, retention time.Duration) (bool, error) {
+	unlock, err := s.cache.lock(ctx, publicID, false)
 	if errors.Is(err, errLocked) {
 		return false, nil
 	}
@@ -118,11 +147,11 @@ func (s *Service) pruneEntry(ctx context.Context, path string, kind mediaKind, n
 	if retention > 0 && entry.info.ModTime().Before(now.Add(-retention)) {
 		return pruneFile(path)
 	}
-	if expected := s.cache.path(entry.meta.PublicID, kind); path != expected {
+	if filepath.Dir(path) != filepath.Dir(s.cache.base(publicID, kind)) {
 		return pruneFile(path)
 	}
-	spot, err := spots.ByPublicID(ctx, db.From(ctx), entry.meta.PublicID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && fingerprint(segmentsFor(spot, kind)) != entry.meta.Source) {
+	spot, err := spots.ByPublicID(ctx, db.From(ctx), publicID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(segmentsFor(spot, kind)) == 0) {
 		return pruneFile(path)
 	}
 	if err != nil {
@@ -130,9 +159,12 @@ func (s *Service) pruneEntry(ctx context.Context, path string, kind mediaKind, n
 	}
 
 	if kind == imageKind {
-		_, err = readImage(entry)
+		_, err = s.readImage(ctx, entry)
 	} else {
 		err = checkNZB(entry)
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
 	}
 	if err != nil {
 		return pruneFile(path)
@@ -141,7 +173,7 @@ func (s *Service) pruneEntry(ctx context.Context, path string, kind mediaKind, n
 }
 
 func pruneFile(path string) (bool, error) {
-	err := removeEntry(path)
+	err := removeFile(path)
 	return err == nil, err
 }
 
@@ -152,22 +184,6 @@ func checkNZB(entry *cacheEntry) error {
 	}
 	defer reader.gzip.Close()
 	return media.ValidateNZBReader(reader)
-}
-
-func (s *Service) pruneManifest(ctx context.Context, path string) error {
-	unlock, err := s.cache.lock(ctx, path, false)
-	if errors.Is(err, errLocked) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	_, err = os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return removeFile(path + manifestSuffix)
-	}
-	return err
 }
 
 func (s *Service) PruneHistory(ctx context.Context) (int64, error) {
@@ -265,7 +281,7 @@ func (s *Service) precacheKind(ctx context.Context, conn *sql.Conn, kind mediaKi
 		}
 		candidates, err := precacheCandidates(ctx, conn, kind, cursor, size)
 		if err != nil {
-			return counts, fmt.Errorf("read %s precache candidates: %w", kind.directory, err)
+			return counts, fmt.Errorf("read %s precache candidates: %w", string(kind), err)
 		}
 		if len(candidates) == 0 {
 			return counts, nil

@@ -15,6 +15,7 @@ import (
 type batchSource struct {
 	pools   *usenet.Manager
 	command usenet.Command
+	decodes chan struct{}
 
 	mu      sync.Mutex
 	batches map[string]*usenet.Batch
@@ -23,7 +24,7 @@ type batchSource struct {
 
 func (s *Service) source(command usenet.Command) *batchSource {
 	return &batchSource{
-		pools: s.pools, command: command,
+		pools: s.pools, command: command, decodes: s.decodes,
 		batches: make(map[string]*usenet.Batch),
 		errors:  make(map[string]error),
 	}
@@ -51,48 +52,59 @@ func (s *batchSource) close() {
 	}
 }
 
-func (s *batchSource) fetch(ctx context.Context, ids []string, kind mediaKind) ([]byte, error) {
+func (s *batchSource) fetch(ctx context.Context, ids []string, kind mediaKind) (payload, error) {
 	if s.pools == nil {
-		return nil, ErrUnavailable
+		return payload{}, ErrUnavailable
 	}
 	countLimit, inputLimit := media.MaxNZBSegments, int64(media.MaxNZBInputBytes)
 	if kind == imageKind {
 		countLimit, inputLimit = media.MaxImageSegments, int64(media.MaxImageInputBytes)
 	}
 	if len(ids) == 0 || len(ids) > countLimit {
-		return nil, ErrUnavailable
+		return payload{}, ErrUnavailable
 	}
 
 	primary := s.pools.Primary()
-	data, err := s.fetchFrom(ctx, primary, ids, kind, inputLimit)
+	content, err := s.fetchFrom(ctx, primary, ids, kind, inputLimit)
 	fallback := s.pools.Fallback()
 	if err == nil || fallback == "" || fallback == primary || ctx.Err() != nil {
-		return data, err
+		return content, err
 	}
-	data, alternateErr := s.fetchFrom(ctx, fallback, ids, kind, inputLimit)
+	content, alternateErr := s.fetchFrom(ctx, fallback, ids, kind, inputLimit)
 	if alternateErr == nil {
-		return data, nil
+		return content, nil
 	}
-	return nil, errors.Join(err, alternateErr)
+	return payload{}, errors.Join(err, alternateErr)
 }
 
-func (s *batchSource) fetchFrom(ctx context.Context, provider string, ids []string, kind mediaKind, limit int64) ([]byte, error) {
+func (s *batchSource) fetchFrom(ctx context.Context, provider string, ids []string, kind mediaKind, limit int64) (payload, error) {
 	if provider == "" {
-		return nil, ErrUnavailable
+		return payload{}, ErrUnavailable
 	}
 	batch, err := s.batch(ctx, provider)
 	if err != nil {
-		return nil, err
+		return payload{}, err
 	}
 	segments, err := collectSegments(ctx, batch, ids, limit)
 	if err != nil {
-		return nil, err
+		return payload{}, err
 	}
 	if kind == imageKind {
-		image, err := media.DecodeImage(segments)
-		return image.Data, err
+		return s.decodeImage(ctx, segments)
 	}
-	return media.AssembleNZB(segments)
+	data, err := media.AssembleNZB(segments)
+	return payload{data: data}, err
+}
+
+func (s *batchSource) decodeImage(ctx context.Context, segments [][]byte) (payload, error) {
+	select {
+	case <-ctx.Done():
+		return payload{}, context.Cause(ctx)
+	case s.decodes <- struct{}{}:
+	}
+	defer func() { <-s.decodes }()
+	image, err := media.DecodeImage(segments)
+	return payload{data: image.Data, contentType: image.ContentType}, err
 }
 
 func collectSegments(ctx context.Context, batch *usenet.Batch, ids []string, remaining int64) ([][]byte, error) {
