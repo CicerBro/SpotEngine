@@ -107,7 +107,13 @@ export function SpotTable({
                         </tr>
                     )}
                     {spots.map((spot) => (
-                        <tr key={spot.id} className="spot-row" data-category={spot.category_code} role="row">
+                        <tr
+                            key={spot.id}
+                            className="spot-row"
+                            data-category={spot.category_code}
+                            data-erotica={spot.subcategories?.includes('01z03') || undefined}
+                            role="row"
+                        >
                             <td className="spot-cell-cat" role="cell">
                                 <CategoryBadge spot={spot} />
                             </td>

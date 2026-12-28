@@ -1925,6 +1925,11 @@
         white-space: nowrap;
     }
 
+    .spot-row[data-erotica] .category-badge {
+        color: light-dark(#ad1740, #ff9eae);
+        background: light-dark(#f4cbd5, #6c303c);
+    }
+
     .spot-title {
         display: inline-flex;
         max-width: 100%;
