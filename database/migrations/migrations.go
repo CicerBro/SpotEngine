@@ -17,4 +17,5 @@ var All = []db.Migration{
 	{Name: "2026_12_28_150700_reextract_imdb_identifiers", Run: reextractIMDbIdentifiers},
 	{Name: "2026_12_28_174500_add_poster_and_tag_indexes_to_spots", Run: addPosterAndTagIndexesToSpots},
 	{Name: "2026_12_28_190000_replace_text_search_indexes", Run: replaceTextSearchIndexes},
+	{Name: "2026_12_28_190100_create_media_tables", Run: createMediaTables},
 }

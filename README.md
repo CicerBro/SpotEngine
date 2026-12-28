@@ -114,9 +114,26 @@ Check available categories at [`/api?t=caps`](http://localhost:8000/api?t=caps).
 
 Searches match titles. They treat dots, hyphens, slashes and plus signs as spaces, so `The Daily Show` finds `The.Daily.Show.2026.12.27.1080p.WEB-DL`. Put words in quotes to match them in that order.
 
-External ID searches match identifiers found in the indexed posts. A title search can still find a release when the poster omitted an IMDb, TMDB or TVDB link.
-
 For movie searches, `imdbid=tt0133093` and `imdbid=0133093` match the same title. Keep all leading zeroes. SpotEngine requires at least seven digits and stores the full identifier as `imdb:tt0133093`.
+
+### Optional movie and TV metadata
+
+By default, ID searches match identifiers in the posts themselves. To also find posts missing those IDs, populate these PostgreSQL tables from your own metadata source. SpotEngine reads them at search time. You can update them without reindexing spots or restarting the server.
+
+| Table | Columns |
+| --- | --- |
+| `movies` | `id`, `title`, `year`, `imdb_id`, `tmdb_id` |
+| `tv_shows` | `id`, `title`, `year`, `imdb_id`, `tmdb_id`, `tvdb_id`, `tvmaze_id` |
+| `tv_show_aliases` | `tv_show_id` references `tv_shows.id`, plus one alternate `title` per row |
+
+Supply stable integer IDs or let PostgreSQL generate them. Use full IMDb strings such as `tt0133093`, positive integers for other providers and `NULL` for unknown IDs or years. Keep the IDs for a title together on one row. For example, this row lets a search for `tmdbid=603` find a movie posted with only its IMDb link or a title like `The.Matrix.1999.1080p`.
+
+```sql
+INSERT INTO movies (title, year, imdb_id, tmdb_id)
+VALUES ('The Matrix', 1999, 'tt0133093', 603);
+```
+
+All requested IDs must resolve together. A resolved search accepts any linked ID or a matching title phrase. Movies require the release year for title matching. TV searches also check aliases with at least three letters or digits and apply any season, episode or date filters to every result. An explicit conflicting ID for a known provider rules out a spot. If no mapping exists or mappings disagree, SpotEngine falls back to matching the requested IDs directly.
 
 ## Hosting SpotEngine
 

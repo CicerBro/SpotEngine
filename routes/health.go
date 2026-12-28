@@ -27,6 +27,8 @@ func readiness(r *web.Request) *web.Response {
           AND to_regclass('spots') IS NOT NULL AND to_regclass('users') IS NOT NULL
           AND to_regclass('jobs') IS NOT NULL AND to_regclass('retrieval_runs') IS NOT NULL
           AND to_regclass('download_failures') IS NOT NULL
+          AND to_regclass('movies') IS NOT NULL AND to_regclass('tv_shows') IS NOT NULL
+          AND to_regclass('tv_show_aliases') IS NOT NULL
           AND to_regclass('app_settings') IS NOT NULL AND to_regclass('app_setting_changes') IS NOT NULL`).Scan(&ready)
 	status := http.StatusOK
 	if err != nil || !ready {

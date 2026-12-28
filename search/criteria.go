@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"strings"
 
 	"go.laravel.com/db"
@@ -8,7 +9,7 @@ import (
 	"app/categories"
 )
 
-func filtered(criteria Criteria) *db.Query {
+func filtered(ctx context.Context, criteria Criteria) (*db.Query, error) {
 	query := visible()
 	if criteria.CategoryCode != "" {
 		query = query.WhereEq("category_code", criteria.CategoryCode)
@@ -35,12 +36,6 @@ func filtered(criteria Criteria) *db.Query {
 	if len(criteria.Identifiers) > 0 {
 		query = query.WhereRaw("external_identifiers @> ?::jsonb", db.NewJSON(criteria.Identifiers))
 	}
-	for _, identifiers := range criteria.IdentifierGroups {
-		if len(identifiers) == 0 {
-			return query.WhereRaw("FALSE")
-		}
-		query = query.WhereRaw("external_identifiers ??| ARRAY[?]::text[]", db.In(identifiers))
-	}
 	for _, text := range append([]string{criteria.Text}, criteria.AdditionalText...) {
 		if term := searchText(text); term != "" {
 			query = matchTitle(query, term)
@@ -57,7 +52,7 @@ func filtered(criteria Criteria) *db.Query {
 		})
 	}
 
-	return query
+	return matchIdentifiers(ctx, query, criteria.NewznabRoot, criteria.IdentifierGroups)
 }
 
 func matchFacets(query *db.Query, groups [][]string) *db.Query {

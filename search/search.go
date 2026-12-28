@@ -65,7 +65,11 @@ type Page struct {
 }
 
 func Cursor(ctx context.Context, criteria Criteria, page pagination.Page) (*pagination.CursorPaginator[Item], error) {
-	result, err := ordered(listing(filtered(criteria))).CursorPaginate[listingRow](ctx, page)
+	query, err := filtered(ctx, criteria)
+	if err != nil {
+		return nil, err
+	}
+	result, err := ordered(listing(query)).CursorPaginate[listingRow](ctx, page)
 	if err != nil {
 		return nil, fmt.Errorf("list spots: %w", err)
 	}
@@ -85,7 +89,10 @@ func Offset(ctx context.Context, criteria Criteria, offset, limit int) (Page, er
 }
 
 func offsetPage(ctx context.Context, criteria Criteria, offset, limit int) (Page, error) {
-	query := filtered(criteria)
+	query, err := filtered(ctx, criteria)
+	if err != nil {
+		return Page{}, err
+	}
 	total, err := query.Count(ctx)
 	if err != nil {
 		return Page{}, fmt.Errorf("count spots: %w", err)
@@ -111,7 +118,11 @@ func offsetPage(ctx context.Context, criteria Criteria, offset, limit int) (Page
 
 // Count stops at the limit.
 func Count(ctx context.Context, criteria Criteria, limit int) (int64, error) {
-	count, err := db.TableSub(filtered(criteria).Select("id").Limit(limit), "matches").Count(ctx)
+	query, err := filtered(ctx, criteria)
+	if err != nil {
+		return 0, err
+	}
+	count, err := db.TableSub(query.Select("id").Limit(limit), "matches").Count(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("count spots: %w", err)
 	}
