@@ -21,10 +21,7 @@ func filtered(ctx context.Context, criteria Criteria) (*db.Query, error) {
 		query = query.WhereEq("tag", searchText(criteria.Tag))
 	}
 	if unread := criteria.Unread; unread != nil {
-		query = query.WhereLe("spot_posted_at", unread.Now)
-		if unread.After != nil {
-			query = query.WhereGt("spot_posted_at", *unread.After)
-		}
+		query = query.WhereRaw(unreadSQL, unread.After, unread.Now, unread.UserID)
 	}
 	query = matchFacets(query, categories.GroupFacets(criteria.Subcategories))
 	if criteria.NewznabRoot != 0 {

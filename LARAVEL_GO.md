@@ -247,7 +247,7 @@ Parse BBCode into a typed tree on the server. Render known nodes as React compon
 
 Use [cursor pagination](https://laravel.com/go/docs/pagination) ordered by posting time and ID descending. Load only listing fields, including whether an NZB is available. Use Inertia infinite scroll with a manual fallback. Reset the cursor and accumulated rows on filter changes. Restore scroll and filters when returning from a detail page.
 
-An unset read watermark means everything is unread. Marking all read advances it to the latest posting time that has passed. Spots dated in the future become unread once their time arrives. Stop counting unread spots at 10,000. Keep unread counts and styling consistent when spots arrive or are removed.
+Opening a spot marks it read for that user. Spots aged 30 days or more are always read. Prune individual read records daily by posting time. Marking all read advances it to the latest posting time that has passed. Spots dated in the future become unread once their time arrives. Stop counting unread spots at 10,000. Keep unread counts and styling consistent when spots arrive or are removed.
 
 ### Newznab client contract
 

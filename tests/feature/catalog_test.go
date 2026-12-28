@@ -15,6 +15,7 @@ import (
 
 	"app/database/factories"
 	"app/search"
+	"app/spots"
 	"app/tests"
 )
 
@@ -206,7 +207,7 @@ func TestCatalogReadWatermarkBelongsToEachUser(t *testing.T) {
 	first := client.Create(factories.User)
 	second := client.Create(factories.User)
 	ctx := client.Context()
-	posted := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	posted := date.Now(ctx).Truncate(time.Second).Add(-3 * time.Hour)
 
 	catalogSpot(t, ctx, "Earlier", "", posted, "01", nil)
 	catalogSpot(t, ctx, "Latest", "", posted.Add(time.Hour), "01", nil)
@@ -296,6 +297,51 @@ func TestCatalogDetailUsesPublicIDAndSafeProps(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.ActingAs(&user).Get(path).AssertNotFound()
+}
+
+func TestCatalogIndividualReadsExpireByPostingTime(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{"NNTP_HOST": "", "NNTP_FALLBACK_HOST": ""}))
+	client.FreezeSecond()
+	first := client.Create(factories.User)
+	second := client.Create(factories.User)
+	ctx := client.Context()
+	now := date.Now(ctx)
+	posted := now.Add(-30*24*time.Hour + time.Hour)
+	id := catalogSpot(t, ctx, "Opened", "", posted, "01", nil)
+	other := catalogSpot(t, ctx, "Same timestamp", "", posted, "01", nil)
+	old := catalogSpot(t, ctx, "Old", "", posted.Add(-time.Hour), "01", nil)
+	fresh := catalogSpot(t, ctx, "Fresh", "", now, "01", nil)
+
+	for _, spot := range []string{id, id, old, fresh} {
+		client.ActingAs(&first).Get("/spots/"+spot).AssertOK().AssertInertia("Spots/Show").
+			AssertProp("spot.is_unread", false)
+	}
+	client.ActingAs(&first).Get("/").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 1).
+		AssertProp("spots.data.0.is_unread", false).
+		AssertProp("spots.data.1.is_unread", true).
+		AssertProp("spots.data.2.is_unread", false).
+		AssertProp("spots.data.3.is_unread", false)
+	client.ActingAs(&first).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
+		AssertPropCount("spots.data", 1).
+		AssertProp("spots.data.0.id", other)
+	client.ActingAs(&second).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 3)
+	if n, err := db.SelectOne[int](ctx, "SELECT count(*) FROM spot_reads"); err != nil || n != 2 {
+		t.Fatalf("reads = %d, err = %v", n, err)
+	}
+
+	client.Travel(time.Hour)
+	client.ActingAs(&second).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 1)
+	if err := spots.PruneReads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.SelectOne[int](ctx, "SELECT count(*) FROM spot_reads"); err != nil || n != 1 {
+		t.Fatalf("remaining reads = %d, err = %v", n, err)
+	}
+	client.ActingAs(&first).Get("/?new=1").AssertOK().AssertInertia("Spots/Index").
+		AssertProp("unread_count", 0)
 }
 
 func catalogSpot(t *testing.T, ctx context.Context, title, description string, posted time.Time, category string, subcategories []string) string {

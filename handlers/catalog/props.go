@@ -39,12 +39,12 @@ type spotDetail struct {
 	EnrichmentState   string        `json:"enrichment_state"`
 }
 
-func makeSpotRow(item search.Item, unread search.Unread) spotRow {
+func makeSpotRow(item search.Item) spotRow {
 	path := "/spots/" + item.PublicID
 	row := spotRow{
 		ID: item.PublicID, Title: item.Title, Poster: item.Poster, Tag: item.Tag, PostedAt: item.PostedAt,
 		Size: item.Size, CategoryCode: item.CategoryCode, CategoryLabel: item.CategoryCode,
-		Subcategories: item.Subcategories, HasNZB: item.HasNZB, IsUnread: unread.Includes(item.PostedAt),
+		Subcategories: item.Subcategories, HasNZB: item.HasNZB, IsUnread: item.IsUnread,
 		DetailURL: path, PreviewURL: path + "/image",
 	}
 	if root, ok := categories.Lookup(item.CategoryCode); ok {

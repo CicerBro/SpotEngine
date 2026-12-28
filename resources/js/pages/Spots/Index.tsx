@@ -1,4 +1,4 @@
-import { Form, InfiniteScroll, usePage } from '@inertiajs/react';
+import { Form, InfiniteScroll, router, usePage } from '@inertiajs/react';
 import { CheckCheck } from 'lucide-react';
 import { useEffect } from 'react';
 import { PageHeader } from '@/components/page-header';
@@ -6,7 +6,7 @@ import {
     catalogUrl,
     catalogVisit,
     countLabel,
-    takeCatalogScroll,
+    takeCatalogVisit,
     type CategoryRoot,
     type Filters,
     type SpotRow,
@@ -33,8 +33,21 @@ export default function SpotIndex({ spots, filters, categories, unread_count }: 
     const loadedUnread = spots.data.filter(({ is_unread }) => is_unread).length;
 
     useEffect(() => {
-        const scrollTop = takeCatalogScroll(url);
-        if (scrollTop === undefined) return;
+        const visit = takeCatalogVisit(url);
+        if (!visit) return;
+        const { detail, scrollTop } = visit;
+        const opened = spots.data.find((spot) => spot.detail_url === detail);
+        if (opened?.is_unread) {
+            const data = filters.new
+                ? spots.data.filter((spot) => spot !== opened)
+                : spots.data.map((spot) => (spot === opened ? { ...spot, is_unread: false } : spot));
+            router.replace({
+                preserveScroll: true,
+                preserveState: true,
+                props: (props) => ({ ...props, spots: { ...spots, data } }),
+                onSuccess: () => router.reload({ only: ['unread_count'] }),
+            });
+        }
 
         // Inertia queues its history scroll restoration on the first frame.
         let frame = window.requestAnimationFrame(() => {

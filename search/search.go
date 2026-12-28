@@ -26,18 +26,16 @@ type Criteria struct {
 	Unread            *Unread
 }
 
-// Unread selects spots posted after the user's watermark. A spot dated in the
-// future only becomes unread once its posting time has passed.
 type Unread struct {
-	After *time.Time
-	Now   time.Time
+	UserID     int64
+	After, Now time.Time
 }
 
-func (u Unread) Includes(posted time.Time) bool {
-	return !posted.After(u.Now) && (u.After == nil || posted.After(*u.After))
-}
+const unreadSQL = `spot_posted_at > ? AND spot_posted_at <= ?
+ AND NOT EXISTS (SELECT 1 FROM spot_reads WHERE user_id = ? AND spot_id = spots.id)`
 
 type Item struct {
+	IsUnread      bool
 	PublicID      string
 	Title         string
 	Poster        string
@@ -64,12 +62,18 @@ type Page struct {
 	Total int64
 }
 
-func Cursor(ctx context.Context, criteria Criteria, page pagination.Page) (*pagination.CursorPaginator[Item], error) {
+func Cursor(ctx context.Context, criteria Criteria, unread Unread, page pagination.Page) (*pagination.CursorPaginator[Item], error) {
 	query, err := filtered(ctx, criteria)
 	if err != nil {
 		return nil, err
 	}
-	result, err := ordered(listing(query)).CursorPaginate[listingRow](ctx, page)
+	query = listing(query)
+	if criteria.Unread != nil {
+		query = query.SelectRaw("TRUE AS is_unread")
+	} else {
+		query = query.SelectRaw("("+unreadSQL+") AS is_unread", unread.After, unread.Now, unread.UserID)
+	}
+	result, err := ordered(query).CursorPaginate[listingRow](ctx, page)
 	if err != nil {
 		return nil, fmt.Errorf("list spots: %w", err)
 	}
@@ -150,6 +154,7 @@ func Detail(ctx context.Context, publicID string) (DetailItem, error) {
 }
 
 type listingRow struct {
+	IsUnread      bool `db:"is_unread"`
 	ID            int64
 	PublicID      string `db:"public_id"`
 	Title         string
@@ -165,7 +170,7 @@ type listingRow struct {
 
 func (row listingRow) item() Item {
 	return Item{
-		PublicID: row.PublicID, Title: row.Title, Poster: row.Poster, Tag: row.Tag,
+		IsUnread: row.IsUnread, PublicID: row.PublicID, Title: row.Title, Poster: row.Poster, Tag: row.Tag,
 		PostedAt: row.PostedAt, Size: row.Size, CategoryCode: row.CategoryCode,
 		Subcategories: row.Subcategories.V, Identifiers: row.Identifiers.V, HasNZB: row.HasNZB,
 	}

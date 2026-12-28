@@ -39,13 +39,13 @@ func Index(r *web.Request) *web.Response {
 	return inertia.Render("Spots/Index", inertia.Props{
 		"filters": filters,
 		"spots": inertia.Scroll(func(ctx context.Context) (any, error) {
-			page, err := search.Cursor(ctx, criteria, r.Page(filters.PerPage))
+			page, err := search.Cursor(ctx, criteria, unread, r.Page(filters.PerPage))
 			if err != nil {
 				return nil, err
 			}
 
 			return page.WithPath("/").Appends(filters.query()).Map(func(item search.Item) spotRow {
-				return makeSpotRow(item, unread)
+				return makeSpotRow(item)
 			}), nil
 		}).MatchOn("data.id"),
 		"categories": inertia.Lazy(func(context.Context) ([]sidebarRoot, error) {
@@ -58,7 +58,13 @@ func Index(r *web.Request) *web.Response {
 }
 
 func unreadBy(r *web.Request) search.Unread {
-	return search.Unread{After: models.CurrentUser(r).ReadWatermark, Now: date.Now(r)}
+	user := models.CurrentUser(r)
+	now := date.Now(r)
+	after := now.Add(-spots.ReadWindow)
+	if user.ReadWatermark != nil && user.ReadWatermark.After(after) {
+		after = *user.ReadWatermark
+	}
+	return search.Unread{UserID: user.ID, After: after, Now: now}
 }
 
 func Show(r *web.Request) *web.Response {
@@ -89,7 +95,12 @@ func Show(r *web.Request) *web.Response {
 	if link := weburl.Clean(item.Website); link != "" {
 		website = &link
 	}
-	row := makeSpotRow(item.Item, unreadBy(r))
+	if r.Method == http.MethodGet && r.Header.Get("Purpose") != "prefetch" && r.Header.Get("Sec-Purpose") != "prefetch" {
+		if err := spots.MarkRead(r, models.CurrentUser(r).ID, publicID); err != nil {
+			return web.Fail(err)
+		}
+	}
+	row := makeSpotRow(item.Item)
 	return inertia.Render("Spots/Show", inertia.Props{
 		"spot": spotDetail{
 			spotRow: row, Description: bbcode.Parse(item.Description), Website: website,

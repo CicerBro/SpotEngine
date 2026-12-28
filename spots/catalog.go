@@ -204,6 +204,24 @@ func EnrichmentCandidates(ctx context.Context, q Queryer, candidates Candidates)
 	return results, rows.Err()
 }
 
+const ReadWindow = 30 * 24 * time.Hour
+
+func MarkRead(ctx context.Context, userID int64, publicID string) error {
+	now := date.Now(ctx)
+	_, err := db.Exec(ctx, `INSERT INTO spot_reads (user_id, spot_id, spot_posted_at)
+		SELECT users.id, spots.id, spots.spot_posted_at FROM users CROSS JOIN spots
+		WHERE users.id = ? AND spots.public_id = ?
+		AND spots.spot_posted_at > GREATEST(users.read_watermark, ?::timestamptz)
+		AND spots.spot_posted_at <= ?
+		ON CONFLICT DO NOTHING`, userID, publicID, now.Add(-ReadWindow), now)
+	return err
+}
+
+func PruneReads(ctx context.Context) error {
+	_, err := db.Exec(ctx, "DELETE FROM spot_reads WHERE spot_posted_at <= ?", date.Now(ctx).Add(-ReadWindow))
+	return err
+}
+
 // MarkAllRead ignores posting dates in the future. They would also mark the
 // spots that arrive in the meantime as read.
 func MarkAllRead(ctx context.Context, userID int64) error {

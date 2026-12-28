@@ -94,9 +94,9 @@ export function catalogReturn(detail: string) {
     return undefined;
 }
 
-export function takeCatalogScroll(url: string) {
+export function takeCatalogVisit(url: string) {
     if (catalogEntry?.url !== url || catalogEntry.historyLength !== window.history.length) return undefined;
-    const scrollTop = catalogEntry.scrollTop;
+    const visit = catalogEntry;
     catalogEntry = undefined;
-    return scrollTop;
+    return visit;
 }
