@@ -159,7 +159,10 @@ func (s *Service) pruneEntry(ctx context.Context, path, publicID string, kind me
 	}
 
 	if kind == imageKind {
-		_, err = s.readImage(ctx, entry)
+		_, err = s.readImage(ctx, spot, entry, true)
+		if err != nil && !errors.Is(err, errCorrupt) {
+			return false, err
+		}
 	} else {
 		err = checkNZB(entry)
 	}
@@ -353,7 +356,7 @@ func (s *Service) precacheBatch(ctx context.Context, kind mediaKind, spotsBatch 
 				if index >= int64(len(spotsBatch)) {
 					return
 				}
-				entry, hit, err := s.openMedia(ctx, spotsBatch[index], kind, source.fetch, nil)
+				entry, hit, err := s.openMedia(ctx, spotsBatch[index], kind, source, nil)
 				switch {
 				case err == nil:
 					_ = entry.file.Close()

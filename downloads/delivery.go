@@ -62,7 +62,7 @@ func (s *Service) Download(ctx context.Context, publicID string, userID int64, a
 	if !gzip {
 		prepare = delivery.prepareIdentity
 	}
-	entry, _, err := s.openMedia(ctx, spot, nzbKind, source.fetch, prepare)
+	entry, _, err := s.openMedia(ctx, spot, nzbKind, source, prepare)
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
 			if visibility := s.checkVisible(ctx, spot, nzbKind); visibility != nil {

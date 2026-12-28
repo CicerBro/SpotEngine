@@ -2136,8 +2136,8 @@
     .image-dialog {
         position: fixed;
         inset: 0;
-        max-width: 92vw;
-        max-height: 92dvh;
+        max-width: min(800px, 92vw);
+        max-height: min(800px, 92dvh);
         margin: auto;
         overflow: auto;
         border: 0;
@@ -2150,7 +2150,7 @@
     }
     .image-dialog img {
         display: block;
-        max-height: 92dvh;
+        max-height: inherit;
         border-radius: 0.5rem;
         object-fit: contain;
     }

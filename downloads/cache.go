@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ func (kind mediaKind) extension(contentType string) string {
 type payload struct {
 	data        []byte
 	contentType string
+	optimized   bool
 }
 
 type fileCache struct {
@@ -146,6 +148,7 @@ type cacheEntry struct {
 	file     *os.File
 	info     os.FileInfo
 	expanded int64
+	image    Image
 }
 
 func openEntry(path string, compressedLimit, expandedLimit int64, kind mediaKind) (*cacheEntry, error) {
@@ -194,7 +197,21 @@ func gzipExpandedSize(file *os.File, size int64) int64 {
 	return int64(binary.LittleEndian.Uint32(expanded[:]))
 }
 
-func publish(path string, kind mediaKind, data []byte, compressedLimit int64) error {
+// The attribute is an optional hint across processes. Cache validation still
+// runs on filesystems without extended attributes or with stale metadata.
+const optimizedAttr = "user.spotengine.optimized"
+
+func (entry *cacheEntry) optimizedDigest() ([sha256.Size]byte, bool) {
+	var digest [sha256.Size]byte
+	n, err := unix.Fgetxattr(int(entry.file.Fd()), optimizedAttr, digest[:])
+	return digest, err == nil && n == len(digest)
+}
+
+func markOptimized(file *os.File, digest [sha256.Size]byte) {
+	_ = unix.Fsetxattr(int(file.Fd()), optimizedAttr, digest[:], 0)
+}
+
+func publish(path string, kind mediaKind, content payload, compressedLimit int64, modified time.Time) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
 		return err
 	}
@@ -216,7 +233,7 @@ func publish(path string, kind mediaKind, data []byte, compressedLimit int64) er
 		zipper.Extra = []byte{'S', 'E', 4, 0, 0, 0, 0, 0}
 		writer = zipper
 	}
-	_, err = writer.Write(data)
+	_, err = writer.Write(content.data)
 	if zipper != nil {
 		err = errors.Join(err, zipper.Close())
 	}
@@ -230,8 +247,16 @@ func publish(path string, kind mediaKind, data []byte, compressedLimit int64) er
 			return err
 		}
 	}
+	if content.optimized {
+		markOptimized(file, sha256.Sum256(content.data))
+	}
 	if err := file.Close(); err != nil {
 		return err
+	}
+	if !modified.IsZero() {
+		if err := os.Chtimes(file.Name(), modified, modified); err != nil {
+			return err
+		}
 	}
 	return os.Rename(file.Name(), path)
 }

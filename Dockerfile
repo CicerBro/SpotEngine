@@ -16,7 +16,7 @@ ARG RELEASE=development
 RUN scripts/build.sh /bin/spotengine
 
 FROM alpine:3.24
-RUN apk add --no-cache ca-certificates libcrypto3 tzdata && addgroup -S spot && adduser -S -G spot spot
+RUN apk add --no-cache ca-certificates jpegoptim libavif-apps libcrypto3 libwebp-tools optipng tzdata && addgroup -S spot && adduser -S -G spot spot
 WORKDIR /srv
 COPY --from=build /bin/spotengine ./app
 COPY --from=assets /src/public public

@@ -153,16 +153,22 @@ func checkBrowserImageCache(t *testing.T, client *laraveltest.Client, cacheContr
 
 	url := "/spots/" + public + "/image"
 	client.Get(url).AssertRedirectToRoute("login")
+	var body string
 	for range 2 {
 		response := client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png").
 			AssertHeader("Cache-Control", cacheControl)
-		if response.Body != imageData.String() {
-			t.Fatal("image response changed native bytes")
+		got, err := png.Decode(strings.NewReader(response.Body))
+		if err != nil || got.Bounds().Size() != image.Pt(2, 2) {
+			t.Fatalf("expected a 2x2 PNG, %v", err)
 		}
+		if body != "" && response.Body != body {
+			t.Fatal("cache hit changed the image bytes")
+		}
+		body = response.Body
 	}
 	cachedPath := singleMediaFile(t, root, "images", public, ".png")
 	stored, err := os.ReadFile(cachedPath)
-	if err != nil || !bytes.Equal(stored, imageData.Bytes()) {
+	if err != nil || string(stored) != body {
 		t.Fatalf("image was not cached natively: %v", err)
 	}
 	if got := primary.Requests(); !slices.Equal(got, []string{id}) {
@@ -178,6 +184,124 @@ func checkBrowserImageCache(t *testing.T, client *laraveltest.Client, cacheContr
 	}
 	if _, err := os.Stat(cachedPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("evicted image still present: %v", err)
+	}
+}
+
+func TestSmallCoverIsOptimizedWithoutResizing(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	user := client.Create(factories.User)
+	src := image.NewRGBA(image.Rect(0, 0, 32, 16))
+	var original, optimized bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&original, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&optimized, src); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "cover.png"), optimized.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const script = `#!/bin/sh
+for path do :; done
+echo run >> "${0%/*}/runs"
+/bin/cat "${0%/*}/cover.png" > "$path"
+`
+	if err := os.WriteFile(filepath.Join(dir, "optipng"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "small@example.test"
+	server := tests.ServeBodies(t, map[string]string{
+		id: "Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(original.Bytes()),
+	})
+	_, _, root := installTestDownloads(t, client, server, nil)
+	_, public := mediaSpot(t, ctx, "Small cover", []string{"nzb@example.test"}, []string{id})
+	url := "/spots/" + public + "/image"
+	for i := range 2 {
+		for range 2 {
+			got := client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png")
+			if got.Body != optimized.String() {
+				t.Fatal("expected the smaller 32x16 PNG")
+			}
+		}
+		path := singleMediaFile(t, root, "images", public, ".png")
+		stored, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(stored, optimized.Bytes()) {
+			t.Fatal("optimized PNG was not cached")
+		}
+		if i == 0 {
+			// Simulate a cache entry from before small covers were optimized.
+			if err := os.WriteFile(path, original.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runs, err := os.ReadFile(filepath.Join(dir, "runs"))
+	if err != nil || string(runs) != "run\nrun\n" || len(server.Requests()) != 1 {
+		t.Fatalf("optimizer runs %q, provider requests %v, %v", runs, server.Requests(), err)
+	}
+}
+
+func TestLargeCoverIsResizedOnDownloadAndCacheHit(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	user := client.Create(factories.User)
+	var original bytes.Buffer
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 600, 1200))); err != nil {
+		t.Fatal(err)
+	}
+	const id = "large@example.test"
+	server := tests.ServeBodies(t, map[string]string{
+		id: "Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(original.Bytes()),
+	})
+	service, _, root := installTestDownloads(t, client, server, nil)
+	_, public := mediaSpot(t, ctx, "Large cover", []string{"nzb@example.test"}, []string{id})
+	url := "/spots/" + public + "/image"
+	checkCover := func() string {
+		t.Helper()
+		response := client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png")
+		path := singleMediaFile(t, root, "images", public, ".png")
+		stored, err := os.ReadFile(path)
+		if err != nil || string(stored) != response.Body || len(stored) >= original.Len() {
+			t.Fatalf("expected the smaller cached file to match the response, %v", err)
+		}
+		got, err := png.Decode(bytes.NewReader(stored))
+		if err != nil || got.Bounds().Size() != image.Pt(400, 800) {
+			t.Fatalf("expected a 400x800 PNG, %v", err)
+		}
+		return path
+	}
+	path := checkCover()
+	for _, prune := range []bool{false, true} {
+		if err := os.WriteFile(path, original.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		modified := date.Now(ctx).Add(-time.Hour).Truncate(time.Second)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		if prune {
+			result, err := service.PruneCache(ctx)
+			if err != nil || result.Images != 0 {
+				t.Fatalf("pruning a valid cover: %+v, %v", result, err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Size() >= int64(original.Len()) {
+				t.Fatal("pruning did not resize the old cover")
+			}
+		}
+		checkCover()
+		info, err := os.Stat(path)
+		if err != nil || !info.ModTime().Equal(modified) {
+			t.Fatal("resizing reset the cache retention period")
+		}
+	}
+	if got := server.Requests(); !slices.Equal(got, []string{id}) {
+		t.Fatalf("unexpected cover requests: %v", got)
 	}
 }
 
@@ -301,9 +425,32 @@ func TestPrecacheUsesSpotUUIDAndNativeJPEG(t *testing.T) {
 	jpg := singleMediaFile(t, root, "images", public, ".jpg")
 	nzb := singleMediaFile(t, root, "nzb", public, ".nzb.gz")
 	got, err := service.Image(ctx, public)
-	if err != nil || got.ContentType != "image/jpeg" || !bytes.Equal(got.Data, cover.Bytes()) || len(server.Requests()) != 2 {
+	if err != nil || got.ContentType != "image/jpeg" || len(server.Requests()) != 2 {
 		t.Fatalf("cached JPEG = %s, requests = %v, err = %v", got.ContentType, server.Requests(), err)
 	}
+	small, err := jpeg.DecodeConfig(bytes.NewReader(got.Data))
+	if err != nil || small.Width != 2 || small.Height != 2 {
+		t.Fatalf("expected a 2x2 cached JPEG, %v", err)
+	}
+	cover.Reset()
+	if err := jpeg.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 1200, 600)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jpg, cover.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Precache(ctx, downloads.PrecacheOptions{Type: "images"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(jpg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(stored))
+	if err != nil || cfg.Width != 800 || cfg.Height != 400 || len(server.Requests()) != 2 {
+		t.Fatalf("expected precache to resize the existing JPEG locally, got %dx%d, %v", cfg.Width, cfg.Height, err)
+	}
+
 	if err := service.Evict(public); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +601,7 @@ func TestImageFailuresCoolDownAndDamagedFilesAreReplaced(t *testing.T) {
 	}
 	available.Store(true)
 	client.Travel(5 * time.Minute)
-	client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png")
+	healthy := client.ActingAs(&user).Get(url).AssertOK().AssertHeader("Content-Type", "image/png")
 
 	path := singleMediaFile(t, root, "images", public, ".png")
 	damaged := bytes.Clone(imageData.Bytes())
@@ -462,7 +609,7 @@ func TestImageFailuresCoolDownAndDamagedFilesAreReplaced(t *testing.T) {
 	if err := os.WriteFile(path, damaged, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := client.ActingAs(&user).Get(url).AssertOK(); got.Body != imageData.String() {
+	if got := client.ActingAs(&user).Get(url).AssertOK(); got.Body != healthy.Body {
 		t.Fatal("damaged image was served from the cache")
 	}
 	if got := requests.Load(); got != 3 {

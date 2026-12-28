@@ -7,9 +7,11 @@ ignore ./node_modules
 require (
 	github.com/ebitengine/purego v0.10.1
 	github.com/gen2brain/avif v0.6.0
+	github.com/gen2brain/webp v0.6.4
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.12.0
+	github.com/spatie/image-optimizer-go v0.1.0
 	go.laravel.com v0.7.1-0.20261227111516-24306ce4286d
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0

@@ -83,6 +83,12 @@ An explicit command flag takes priority over an admin setting. **Reset to defaul
 | `DOWNLOAD_RETENTION_DAYS` | 90 | How long to keep download history |
 | `RUN_RETENTION_DAYS` | 90 | How long to keep finished retrieval and enrichment runs |
 
+Spot images fit within 800 × 800 pixels and keep their aspect ratio and file format. Smaller images keep their original pixel dimensions. Oversized animations use the first frame as a still cover. SpotEngine resizes existing files on access, during precaching or during daily cleanup, keeping the original expiration date.
+
+SpotEngine uses [Spatie’s image optimizer](https://github.com/spatie/image-optimizer-go) for new and cached covers of any size. Docker includes the tools. For standalone installations, add `jpegoptim` for JPEG, `optipng` for PNG, `cwebp` for WebP and both `avifdec` and `avifenc` for AVIF to `PATH`. Resizing works without them.
+
+SpotEngine keeps an optimized file only if it is valid, smaller and has the same dimensions and format. The lossless WebP and AVIF pass also checks the decoded pixels and skips animations.
+
 The scheduler prunes expired files and history daily. A cleanup started from **Admin → Cleanup** runs on the queue worker, so `./app queue:work` or the Compose `mail` service must be running. Cached files can be fetched again while the provider still has the articles.
 
 ## Legacy signatures and moderation

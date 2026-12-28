@@ -108,7 +108,10 @@ func (s *batchSource) decodeImage(ctx context.Context, segments [][]byte) (paylo
 	}
 	defer func() { <-s.decodes }()
 	image, err := media.DecodeImage(segments)
-	return payload{data: image.Data, contentType: image.ContentType}, err
+	if err != nil {
+		return payload{}, err
+	}
+	return optimizeImage(ctx, image), ctx.Err()
 }
 
 func collectSegments(ctx context.Context, acquire func(context.Context) (*usenet.Lease, error), ids []string, remaining int64) (_ [][]byte, err error) {

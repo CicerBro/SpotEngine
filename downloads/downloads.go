@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 )
 
 var (
+	errUnverified    = errors.New("image requires validation under the cache lock")
 	ErrUnavailable   = errors.New("spot media is unavailable")
 	ErrNotAcceptable = errors.New("no acceptable NZB encoding")
 )
@@ -103,12 +105,7 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 	source := s.source(usenet.Web)
 	defer source.close()
 
-	var image Image
-	entry, _, err := s.openMedia(ctx, spot, imageKind, source.fetch, func(entry *cacheEntry) error {
-		var err error
-		image, err = s.readImage(ctx, entry)
-		return err
-	})
+	entry, _, err := s.openMedia(ctx, spot, imageKind, source, nil)
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
 			if visibility := s.checkVisible(ctx, spot, imageKind); visibility != nil {
@@ -122,10 +119,19 @@ func (s *Service) Image(ctx context.Context, publicID string) (Image, error) {
 	}
 	_ = entry.file.Close()
 	err = s.checkVisible(ctx, spot, imageKind)
-	return image, err
+	return entry.image, err
 }
 
-func (s *Service) readImage(ctx context.Context, entry *cacheEntry) (Image, error) {
+func (entry *cacheEntry) imageReady(contentType string) bool {
+	header, _, err := image.DecodeConfig(io.NewSectionReader(entry.file, 0, entry.info.Size()))
+	if err != nil || max(header.Width, header.Height) > media.MaxImageSide {
+		return false
+	}
+	_, optimized := entry.optimizedDigest()
+	return optimized || imageOptimizer(contentType) == nil
+}
+
+func (s *Service) readImage(ctx context.Context, spot spots.Spot, entry *cacheEntry, locked bool) (Image, error) {
 	data, err := io.ReadAll(io.LimitReader(entry.file, entry.info.Size()+1))
 	if err != nil {
 		return Image{}, err
@@ -137,23 +143,55 @@ func (s *Service) readImage(ctx context.Context, entry *cacheEntry) (Image, erro
 	s.imageMu.Lock()
 	contentType := s.imageTypes[digest]
 	s.imageMu.Unlock()
-	if contentType == "" {
-		select {
-		case <-ctx.Done():
-			return Image{}, context.Cause(ctx)
-		case s.decodes <- struct{}{}:
-		}
-		contentType, err = media.ValidateImage(data)
-		<-s.decodes
-		if err != nil {
+	path := entry.file.Name()
+	if contentType != "" {
+		if filepath.Ext(path) != imageKind.extension(contentType) {
 			return Image{}, errCorrupt
 		}
-		s.rememberImage(digest, contentType)
+		return Image{Data: data, ContentType: contentType}, nil
 	}
-	if filepath.Ext(entry.file.Name()) != imageKind.extension(contentType) {
+	if !locked {
+		return Image{}, errUnverified
+	}
+	select {
+	case <-ctx.Done():
+		return Image{}, context.Cause(ctx)
+	case s.decodes <- struct{}{}:
+	}
+	defer func() { <-s.decodes }()
+	img, err := media.PrepareImage(data)
+	if err != nil {
+		if errors.Is(err, media.ErrInvalid) || errors.Is(err, media.ErrLimit) {
+			return Image{}, errCorrupt
+		}
+		return Image{}, err
+	}
+	if filepath.Ext(path) != imageKind.extension(img.ContentType) {
 		return Image{}, errCorrupt
 	}
-	return Image{Data: data, ContentType: contentType}, nil
+	previous, optimized := entry.optimizedDigest()
+	if !img.Resized && optimized && previous == digest {
+		s.rememberImage(digest, img.ContentType)
+		return Image{Data: data, ContentType: img.ContentType}, nil
+	}
+	content := optimizeImage(ctx, img)
+	if img.Resized || len(content.data) < len(data) {
+		data = content.data
+		if err := s.checkVisible(ctx, spot, imageKind); err != nil {
+			return Image{}, err
+		}
+		if err := publish(path, imageKind, content, s.config.MaxImageBytes, entry.info.ModTime()); err != nil {
+			return Image{}, err
+		}
+		if err := s.checkVisible(ctx, spot, imageKind); err != nil {
+			return Image{}, errors.Join(err, removeFile(path))
+		}
+		digest = sha256.Sum256(data)
+	} else if content.optimized {
+		markOptimized(entry.file, digest)
+	}
+	s.rememberImage(digest, img.ContentType)
+	return Image{Data: data, ContentType: img.ContentType}, nil
 }
 
 // Remember validated bytes across requests without retaining the images themselves.
@@ -184,7 +222,7 @@ func (s *Service) Evict(publicID string) error {
 }
 
 func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind,
-	fetch func(context.Context, []string, mediaKind) (payload, error), validate func(*cacheEntry) error,
+	source *batchSource, validate func(*cacheEntry) error,
 ) (*cacheEntry, bool, error) {
 	refs := segmentsFor(spot, kind)
 	if len(refs) == 0 || !validCacheID(spot.PublicID) {
@@ -192,7 +230,7 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 	}
 	base := s.cache.base(spot.PublicID, kind)
 	compressed, expanded := s.limits(kind)
-	read := func() (*cacheEntry, error) {
+	read := func(locked bool) (*cacheEntry, error) {
 		for _, format := range kind.formats() {
 			entry, err := openEntry(base+format.extension, compressed, expanded, kind)
 			if errors.Is(err, os.ErrNotExist) {
@@ -201,17 +239,24 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 			if err != nil {
 				return nil, err
 			}
-			if validate != nil {
-				if err := validate(entry); err != nil {
-					_ = entry.file.Close()
-					return nil, err
+			if kind == imageKind {
+				// Precache scans can skip existing covers after reading only the header.
+				if source.command == usenet.Precache && entry.imageReady(format.contentType) {
+					return entry, nil
 				}
+				entry.image, err = s.readImage(ctx, spot, entry, locked)
+			} else if validate != nil {
+				err = validate(entry)
+			}
+			if err != nil {
+				_ = entry.file.Close()
+				return nil, err
 			}
 			return entry, nil
 		}
 		return nil, os.ErrNotExist
 	}
-	if entry, err := read(); err == nil {
+	if entry, err := read(false); err == nil {
 		return entry, true, nil
 	}
 
@@ -220,7 +265,7 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 		return nil, false, fmt.Errorf("lock media entry: %w", err)
 	}
 	defer unlock()
-	if entry, err := read(); err == nil {
+	if entry, err := read(true); err == nil {
 		return entry, true, nil
 	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorrupt) {
 		return nil, false, fmt.Errorf("read media cache: %w", err)
@@ -233,7 +278,7 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 		return nil, false, fmt.Errorf("remove damaged media entry: %w", err)
 	}
 
-	content, err := fetch(ctx, refs, kind)
+	content, err := source.fetch(ctx, refs, kind)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -251,7 +296,7 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 		s.rememberImage(sha256.Sum256(content.data), content.contentType)
 	}
 	path := base + extension
-	if err := publish(path, kind, content.data, compressed); err != nil {
+	if err := publish(path, kind, content, compressed, time.Time{}); err != nil {
 		if errors.Is(err, errSize) {
 			return nil, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
@@ -262,7 +307,7 @@ func (s *Service) openMedia(ctx context.Context, spot spots.Spot, kind mediaKind
 		return nil, false, errors.Join(err, removeFile(path))
 	}
 
-	entry, err := read()
+	entry, err := read(true)
 	if errors.Is(err, errCorrupt) {
 		err = errors.Join(err, removeFile(path))
 	}

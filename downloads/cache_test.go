@@ -48,7 +48,7 @@ func TestCacheWriterLimitsAndLengthChecks(t *testing.T) {
 	path := cache.base(publicID, nzbKind) + nzbExtension
 	xml := []byte("<nzb>" + strings.Repeat("<file/>", 1000) + "</nzb>")
 
-	if err := publish(path, nzbKind, xml, 20); !errors.Is(err, errSize) {
+	if err := publish(path, nzbKind, payload{data: xml}, 20, time.Time{}); !errors.Is(err, errSize) {
 		t.Fatalf("compressed limit should reject the write: %v", err)
 	}
 	names, err := os.ReadDir(filepath.Dir(path))
@@ -56,7 +56,7 @@ func TestCacheWriterLimitsAndLengthChecks(t *testing.T) {
 		t.Fatalf("rejected cache write left files: %v, %v", names, err)
 	}
 
-	if err := publish(path, nzbKind, xml, 1024); err != nil {
+	if err := publish(path, nzbKind, payload{data: xml}, 1024, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openEntry(path, 1024, int64(len(xml)-1), nzbKind); !errors.Is(err, errCorrupt) {

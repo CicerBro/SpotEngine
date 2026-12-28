@@ -11,6 +11,7 @@ import (
 	"io"
 
 	"github.com/gen2brain/avif"
+	webpcodec "github.com/gen2brain/webp"
 	"golang.org/x/image/webp"
 )
 
@@ -24,6 +25,7 @@ const (
 type Image struct {
 	Data        []byte
 	ContentType string
+	Resized     bool
 }
 
 func DecodeImage(articles [][]byte) (Image, error) {
@@ -31,11 +33,7 @@ func DecodeImage(articles [][]byte) (Image, error) {
 	if err != nil {
 		return Image{}, err
 	}
-	contentType, err := ValidateImage(data)
-	if err != nil {
-		return Image{}, err
-	}
-	return Image{Data: data, ContentType: contentType}, nil
+	return PrepareImage(data)
 }
 
 func ValidateImage(data []byte) (string, error) {
@@ -43,8 +41,19 @@ func ValidateImage(data []byte) (string, error) {
 }
 
 func validateImage(data []byte, maxBytes, maxPixels int) (string, error) {
+	src, err := decodeRaster(data, maxBytes, maxPixels)
+	return src.contentType, err
+}
+
+type raster struct {
+	image.Image
+	contentType string
+	size        image.Point
+}
+
+func decodeRaster(data []byte, maxBytes, maxPixels int) (raster, error) {
 	if len(data) > maxBytes {
-		return "", fmt.Errorf("%w: image bytes", ErrLimit)
+		return raster{}, fmt.Errorf("%w: image bytes", ErrLimit)
 	}
 
 	var contentType string
@@ -56,45 +65,51 @@ func validateImage(data []byte, maxBytes, maxPixels int) (string, error) {
 	case bytes.HasPrefix(data, []byte{0xff, 0xd8}):
 		contentType, config, decode = "image/jpeg", jpeg.DecodeConfig, jpeg.Decode
 		if !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
-			return "", fmt.Errorf("%w: missing JPEG end marker", ErrInvalid)
+			return raster{}, fmt.Errorf("%w: missing JPEG end marker", ErrInvalid)
 		}
 	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
 		contentType, config, decode = "image/gif", gif.DecodeConfig, gif.Decode
 		if !bytes.HasSuffix(data, []byte{0x3b}) {
-			return "", fmt.Errorf("%w: missing GIF trailer", ErrInvalid)
+			return raster{}, fmt.Errorf("%w: missing GIF trailer", ErrInvalid)
 		}
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		if err := validateWebP(data, maxPixels); err != nil {
-			return "", err
+			return raster{}, err
 		}
-		return "image/webp", nil
+		contentType, config, decode = "image/webp", webp.DecodeConfig, webp.Decode
+		if animatedWebP(data) {
+			decode = func(r io.Reader) (image.Image, error) { return webpcodec.Decode(r) }
+		}
 	case len(data) >= 16 && string(data[4:8]) == "ftyp":
 		if err := validateAVIF(data, maxPixels); err != nil {
-			return "", err
+			return raster{}, err
 		}
-		return "image/avif", nil
+		contentType, config = "image/avif", avif.DecodeConfig
+		decode = func(r io.Reader) (image.Image, error) { return avif.Decode(r, avif.Options{AutoRotate: true}) }
 	default:
-		return "", fmt.Errorf("%w: unsupported image format", ErrInvalid)
+		return raster{}, fmt.Errorf("%w: unsupported image format", ErrInvalid)
 	}
-	if err := validateRaster(data, config, decode, maxPixels); err != nil {
-		return "", err
-	}
-	return contentType, nil
-}
 
-func validateRaster(data []byte, config func(io.Reader) (image.Config, error), decode func(io.Reader) (image.Image, error), maxPixels int) error {
 	dimensions, err := config(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("%w: malformed image header", ErrInvalid)
+		return raster{}, fmt.Errorf("%w: malformed image header", ErrInvalid)
 	}
 	if err := checkDimensions(uint64(dimensions.Width), uint64(dimensions.Height), maxPixels); err != nil {
-		return err
+		return raster{}, err
 	}
 	decoded, err := decode(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("%w: malformed image data", ErrInvalid)
+		return raster{}, fmt.Errorf("%w: malformed image data", ErrInvalid)
 	}
-	return checkDimensions(uint64(decoded.Bounds().Dx()), uint64(decoded.Bounds().Dy()), maxPixels)
+	size := decoded.Bounds().Size()
+	if err := checkDimensions(uint64(size.X), uint64(size.Y), maxPixels); err != nil {
+		return raster{}, err
+	}
+	if contentType == "image/gif" {
+		// The first frame can cover just part of the logical screen.
+		size = image.Pt(dimensions.Width, dimensions.Height)
+	}
+	return raster{decoded, contentType, size}, nil
 }
 
 func checkDimensions(width, height uint64, maxPixels int) error {
@@ -105,6 +120,10 @@ func checkDimensions(width, height uint64, maxPixels int) error {
 		return fmt.Errorf("%w: image dimensions", ErrLimit)
 	}
 	return nil
+}
+
+func animatedWebP(data []byte) bool {
+	return len(data) >= 30 && string(data[12:16]) == "VP8X" && data[20]&2 != 0
 }
 
 func validateWebP(data []byte, maxPixels int) error {
@@ -152,13 +171,10 @@ func validateWebP(data []byte, maxPixels int) error {
 		}
 		chunks = rest
 	}
-	if animated {
-		if !hasFrame || hasStill {
-			return fmt.Errorf("%w: malformed WebP animation", ErrInvalid)
-		}
-		return nil
+	if animated && (!hasFrame || hasStill) {
+		return fmt.Errorf("%w: malformed WebP animation", ErrInvalid)
 	}
-	return validateRaster(data, webp.DecodeConfig, webp.Decode, maxPixels)
+	return nil
 }
 
 func webpChunk(data []byte) (kind string, payload, rest []byte, err error) {
@@ -226,7 +242,6 @@ func webpUint24(data []byte) uint64 {
 }
 
 func validateAVIF(data []byte, maxPixels int) error {
-	original := data
 	var brand, dimensions bool
 	for len(data) > 0 {
 		kind, payload, rest, err := avifBox(data)
@@ -255,11 +270,7 @@ func validateAVIF(data []byte, maxPixels int) error {
 		return fmt.Errorf("%w: missing AVIF brand or dimensions", ErrInvalid)
 	}
 
-	decoded, err := avif.Decode(bytes.NewReader(original))
-	if err != nil {
-		return fmt.Errorf("%w: malformed AVIF data", ErrInvalid)
-	}
-	return checkDimensions(uint64(decoded.Bounds().Dx()), uint64(decoded.Bounds().Dy()), maxPixels)
+	return nil
 }
 
 func avifBrand(brand []byte) bool {
