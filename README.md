@@ -25,7 +25,7 @@ SpotEngine is a self-hosted Spotnet client built with Laravel Go and PostgreSQL.
 
 On an Apple M5 Max with 18 NNTP connections, SpotEngine scanned about **6,000 articles per second**. Scanning all available history took **about 10 minutes**, compared with hours in Spotweb.
 
-The SpotEngine timing excludes enrichment, which fetches descriptions, images and NZB links separately.
+Enrichment runs separately from the scan. SpotEngine fetched descriptions, images and NZB links for about **425 spots per second**. Enriching the full history took **about 1 hour and 20 minutes**.
 
 ## Requirements
 
