@@ -14,4 +14,5 @@ var All = []db.Migration{
 	{Name: "2026_12_28_010023_create_app_settings", Run: createAppSettings},
 	{Name: "2026_12_28_010024_add_time_zone_to_users", Run: addTimeZoneToUsers},
 	{Name: "2026_12_28_144113_add_backfilled_to_spot_moderations", Run: addBackfilledToSpotModerations},
+	{Name: "2026_12_28_150700_reextract_imdb_identifiers", Run: reextractIMDbIdentifiers},
 }

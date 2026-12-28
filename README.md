@@ -114,6 +114,8 @@ Check available categories at [`/api?t=caps`](http://localhost:8000/api?t=caps).
 
 External ID searches match identifiers found in the indexed posts. A title search can still find a release when the poster omitted an IMDb, TMDB or TVDB link.
 
+For movie searches, `imdbid=tt0133093` and `imdbid=0133093` match the same title. Keep all leading zeroes. SpotEngine requires at least seven digits and stores the full identifier as `imdb:tt0133093`.
+
 ## Hosting SpotEngine
 
 - Set `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL` to the public HTTPS address. The [nginx example](deploy/nginx.conf) proxies requests to port 8000. Set `TRUSTED_PROXIES` to the proxy address seen by SpotEngine. Keep API keys and password reset links out of access logs.

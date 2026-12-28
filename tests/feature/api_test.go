@@ -17,10 +17,12 @@ import (
 	"go.laravel.com/webtest"
 
 	"app/database/factories"
+	"app/database/migrations"
 	"app/downloads"
 	"app/models"
 	"app/nntp"
 	"app/services"
+	"app/spots"
 	"app/support/usenet"
 	"app/tests"
 )
@@ -91,6 +93,8 @@ func TestNewznabXMLAuthenticationAndActionErrors(t *testing.T) {
 		{"movie shorthand", "t=moviesearch", "No such function", 400, 202},
 		{"download shorthand", "t=getnzb", "No such function", 400, 202},
 		{"numeric spot ID", "t=details&id=1&apikey=" + user.APIKey, "No such item", 404, 300},
+		{"short IMDb ID", "t=movie&imdbid=133093&apikey=" + user.APIKey, "Invalid imdbid parameter", 400, 201},
+		{"zero IMDb ID", "t=movie&imdbid=tt0000000&apikey=" + user.APIKey, "Invalid imdbid parameter", 400, 201},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := client.Get("/api?" + test.query).AssertStatus(test.status)
@@ -157,7 +161,7 @@ func TestNewznabSpecializedSearches(t *testing.T) {
 	thirdEpisode := addNewznabSpot(t, client, "Chronicle S01E03", "01", []string{"01z01", "01a09"}, []string{"tvdb:12", "tvmaze:34", "tmdb:56"}, 1)
 	addNewznabSpot(t, client, "Chronicle S01E02", "01", []string{"01z01", "01a09"}, []string{"tvdb:120", "tvmaze:34", "tmdb:56"}, 2)
 	wantedMovie := addNewznabSpot(t, client, "Chronicle S01E02 Film", "01", []string{"01z00", "01a09"},
-		[]string{"imdb:123", "tmdb_movie:56"}, 3)
+		[]string{"imdb:tt0000123", "tmdb_movie:56"}, 3)
 	wantedMusic := addNewznabSpot(t, client, "Orchestra - Chronicle (Live)", "02", []string{"02a00"}, nil, 4)
 	addNewznabSpot(t, client, "Orchestra - Chronicle (Live)", "01", []string{"01z00"}, nil, 5)
 	addNewznabSpot(t, client, "Orchestra - Sunset (Live)", "02", []string{"02a00"}, nil, 6)
@@ -190,6 +194,43 @@ func TestNewznabSpecializedSearches(t *testing.T) {
 	feed := readNewznabFeed(t, client.Get(newznabURL("movie", user.APIKey, url.Values{"cat": {"5040"}})).AssertOK())
 	if feed.Channel.Page.Total != 0 || len(feed.Channel.Items) != 0 {
 		t.Fatalf("movie search with a TV subcategory returned %+v", feed.Channel)
+	}
+}
+
+func TestNewznabMovieSearchAfterIMDbMigration(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	user := client.Create(factories.User)
+	movie := addNewznabSpot(t, client, "Movie TT0133093", "01", []string{"01z00"},
+		[]string{"imdb:133093", "imdb:42", "tmdb_movie:603"}, 0)
+	other := addNewznabSpot(t, client, "Other tt00133093", "01", []string{"01z00"}, nil, 1)
+	if _, err := db.Table("spots").WhereEq("id", movie.dbID).Update(ctx, db.Values{
+		"tag":         "tt0000123",
+		"description": "imdb:0133093 tt12345678 tt0000000 tt1234567x",
+		"website":     "https://www.imdb.com/title/tt0000042/",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range migrations.All {
+		if migration.Name == "2026_12_28_150700_reextract_imdb_identifiers" {
+			if err := migration.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	stored, err := spots.ByPublicID(ctx, db.From(ctx), movie.publicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"imdb:tt0000042", "imdb:tt0000123", "imdb:tt0133093", "imdb:tt12345678", "tmdb_movie:603"}
+	if !slices.Equal(stored.ExternalIdentifiers, want) {
+		t.Fatalf("migrated identifiers = %v, want %v", stored.ExternalIdentifiers, want)
+	}
+	for id, expected := range map[string]string{"0133093": movie.publicID, "tt0133093": movie.publicID, "tt00133093": other.publicID} {
+		feed := readNewznabFeed(t, client.Get(newznabURL("movie", user.APIKey, url.Values{"imdbid": {id}})).AssertOK())
+		if len(feed.Channel.Items) != 1 || feed.Channel.Items[0].GUID.ID != expected {
+			t.Fatalf("movie search for %s returned %+v", id, feed.Channel.Items)
+		}
 	}
 }
 

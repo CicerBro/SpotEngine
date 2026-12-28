@@ -16,8 +16,14 @@ var identifierPatterns = map[string]*regexp.Regexp{
 }
 
 // NormalizeIdentifier returns a canonical provider:value, or an empty string
-// for an unknown provider or invalid numeric identifier.
+// for an unknown provider or invalid identifier.
 func NormalizeIdentifier(provider, digits string) string {
+	if provider == "imdb" {
+		digits = strings.TrimPrefix(strings.ToLower(digits), "tt")
+		if len(digits) < 7 {
+			return ""
+		}
+	}
 	if identifierPatterns[provider] == nil || len(digits) == 0 || len(digits) > 18 {
 		return ""
 	}
@@ -26,11 +32,14 @@ func NormalizeIdentifier(provider, digits string) string {
 			return ""
 		}
 	}
-	digits = strings.TrimLeft(digits, "0")
-	if digits == "" {
+	significant := strings.TrimLeft(digits, "0")
+	if significant == "" {
 		return ""
 	}
-	return provider + ":" + digits
+	if provider == "imdb" {
+		return "imdb:tt" + digits
+	}
+	return provider + ":" + significant
 }
 
 // ExtractIdentifiers returns sorted, distinct identifiers explicitly labeled

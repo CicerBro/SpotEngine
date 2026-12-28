@@ -228,7 +228,7 @@ func RefreshOverview(ctx context.Context, tx Queryer, original, fresh Spot) (Spo
 	}
 
 	fresh = cleanOverview(fresh)
-	identifiers := spotnet.ExtractIdentifiers(fresh.Title, current.Description, current.Website)
+	identifiers := spotnet.ExtractIdentifiers(fresh.Title, fresh.Tag, current.Description, current.Website)
 	return scanSpot(tx.QueryRowContext(ctx, `UPDATE spots SET
 		spot_posted_at=$1, title=$2, poster=$3, tag=$4, size=$5, category_code=$6, subcategories=$7,
 		external_identifiers=$8, owner_fingerprint=$11, enrichment_version=enrichment_version+1
@@ -292,7 +292,7 @@ func setResult(spot *Spot, result Result, inserting bool) error {
 	default:
 		return errors.New("invalid catalog enrichment result")
 	}
-	spot.ExternalIdentifiers = spotnet.ExtractIdentifiers(spot.Title, spot.Description, spot.Website)
+	spot.ExternalIdentifiers = spotnet.ExtractIdentifiers(spot.Title, spot.Tag, spot.Description, spot.Website)
 	return nil
 }
 

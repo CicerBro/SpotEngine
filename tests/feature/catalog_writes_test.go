@@ -62,7 +62,7 @@ func TestCatalogReplayAndStaleEnrichment(t *testing.T) {
 	}
 	stored, err := spots.ByPublicID(ctx, q, added.PublicID)
 	if err != nil || stored.EnrichmentState != spots.Enriched || stored.EnrichmentAttempts != 0 || stored.EnrichAfter != nil ||
-		!slices.Equal(stored.ExternalIdentifiers, []string{"imdb:23425", "tmdb_movie:123"}) {
+		!slices.Equal(stored.ExternalIdentifiers, []string{"imdb:tt0023425", "tmdb_movie:123"}) {
 		t.Fatalf("stored enrichment = %+v, %v", stored, err)
 	}
 }
@@ -107,7 +107,7 @@ func TestBulkEnrichmentChecksVersionsAndLeavesPolicyMatchesForIndividualWrites(t
 	}
 	got := findArticle(t, ctx, ids[0])
 	if got.EnrichmentVersion != 1 || got.EnrichmentState != spots.Enriched ||
-		!slices.Equal(got.ExternalIdentifiers, []string{"imdb:23425", "tmdb_movie:123"}) {
+		!slices.Equal(got.ExternalIdentifiers, []string{"imdb:tt0023425", "tmdb_movie:123"}) {
 		t.Fatalf("enriched spot = %+v", got)
 	}
 	for i, reason := range map[int]spots.Reason{2: spots.ReasonBannedPoster, 3: spots.ReasonAuthorizedModeration} {
@@ -174,10 +174,11 @@ func TestCatalogOverviewRefreshInvalidatesInFlightResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := findArticle(t, ctx, article.MessageID)
-	article.Title = "Revised title tt0012"
+	article.Title = "Revised title tt0000012"
+	article.Tag = "tt0133093"
 	updated, err := spots.RefreshOverview(ctx, q, original, article)
 	if err != nil || updated.PublicID != original.PublicID || updated.EnrichmentVersion != original.EnrichmentVersion+1 ||
-		!slices.Equal(updated.ExternalIdentifiers, []string{"imdb:12"}) {
+		!slices.Equal(updated.ExternalIdentifiers, []string{"imdb:tt0000012", "imdb:tt0133093"}) {
 		t.Fatalf("updated overview = %+v, %v", updated, err)
 	}
 	if _, err := spots.RefreshOverview(ctx, q, original, article); !errors.Is(err, sql.ErrNoRows) {

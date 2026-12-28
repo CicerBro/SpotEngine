@@ -149,13 +149,10 @@ type identifierInput struct {
 }
 
 func (i identifierInput) normalized() ([]string, error) {
-	digits := strings.TrimSpace(i.value)
-	if i.parameter == "imdbid" {
-		digits = strings.TrimPrefix(strings.ToLower(digits), "tt")
-	}
+	input := strings.TrimSpace(i.value)
 	group := make([]string, 0, len(i.providers))
 	for _, provider := range i.providers {
-		value := spotnet.NormalizeIdentifier(provider, digits)
+		value := spotnet.NormalizeIdentifier(provider, input)
 		if value == "" {
 			return nil, fmt.Errorf("Invalid %s parameter", i.parameter)
 		}

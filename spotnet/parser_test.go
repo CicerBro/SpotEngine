@@ -37,7 +37,7 @@ func TestParseOverview(t *testing.T) {
 	if spot.CategoryCode != "01" || spot.FileSize != 110917840 || !slices.Equal(spot.Subcategories, wantSubcategories) {
 		t.Fatalf("unexpected overview categories: %+v", spot)
 	}
-	if !spot.PostedAt.Equal(time.Date(2026, 2, 19, 11, 0, 0, 0, time.UTC)) || !slices.Equal(spot.Identifiers, []string{"imdb:1234567"}) {
+	if !spot.PostedAt.Equal(time.Date(2026, 2, 19, 11, 0, 0, 0, time.UTC)) || !slices.Equal(spot.Identifiers, []string{"imdb:tt001234567"}) {
 		t.Fatalf("unexpected overview date or identifiers: %+v", spot)
 	}
 	if spot.Verified || len(spot.NZBSegments) > 0 || got.Moderation != nil {
@@ -88,7 +88,7 @@ func TestParseHEADMetadata(t *testing.T) {
 		"From: =?UTF-8?Q?Jos=C3=A9?= <poster@test>",
 		"Date: Thu, 19 Feb 2026 10:00:00 +0000",
 		"X-XML: <Spotnet><Posting>",
-		"X-XML: <Title>Multipart preview</Title><Description><![CDATA[TVDB:0012 and tt0035 & a show]]></Description>",
+		"X-XML: <Title>Multipart preview</Title><Description><![CDATA[TVDB:0012 and tt0000035 & a show]]></Description>",
 		"\t<Category>01<Sub>a5</Sub><Sub>01a05</Sub><Sub>z1b2</Sub><Sub>z2d03</Sub><Sub>0</Sub></Category>",
 		" <Website>https://themoviedb.org/movie/45-preview</Website><Tag>Test</Tag><Size>1048576</Size>",
 		" <Image><Segment>&lt;first-part@spot.net&gt;</Segment><Segment>second-part@spot.net</Segment><Segment>injection&#13;@spot.net</Segment></Image>",
@@ -100,7 +100,7 @@ func TestParseHEADMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spot.Title != "Multipart preview" || spot.Poster != "José <poster@test>" || spot.Description != "TVDB:0012 and tt0035 & a show" || spot.Tag != "Test" || spot.FileSize != 1048576 {
+	if spot.Title != "Multipart preview" || spot.Poster != "José <poster@test>" || spot.Description != "TVDB:0012 and tt0000035 & a show" || spot.Tag != "Test" || spot.FileSize != 1048576 {
 		t.Fatalf("unexpected parsed metadata: %+v", spot)
 	}
 	if spot.MessageID != "test@example.net" || spot.PosterKeyID != "ziCA" || spot.Verified || spot.OwnerFingerprint != "" || spot.XMLSignature != "fixture" {
@@ -109,7 +109,7 @@ func TestParseHEADMetadata(t *testing.T) {
 	if !slices.Equal(spot.Subcategories, []string{"01a05", "02b02", "03d03"}) ||
 		!slices.Equal(spot.ImageSegments, []string{"first-part@spot.net", "second-part@spot.net"}) ||
 		!slices.Equal(spot.NZBSegments, []string{"nzb1@spot.net", "nzb2@spot.net"}) ||
-		!slices.Equal(spot.Identifiers, []string{"imdb:35", "tmdb_movie:45", "tvdb:12"}) {
+		!slices.Equal(spot.Identifiers, []string{"imdb:tt0000035", "tmdb_movie:45", "tvdb:12"}) {
 		t.Fatalf("unexpected parsed lists: %+v", spot)
 	}
 }
@@ -203,9 +203,9 @@ func TestExtractIdentifiers(t *testing.T) {
 	got := ExtractIdentifiers(
 		"TT001234567 imdb:1234567 tvdbid-42 TVMAZE:00123 https://themoviedb.org/movie/45-name tmdb:tv:45 tmdbid:45",
 		"tt12345678,https://thetvdb.com/?tab=series&amp;id=12",
-		"xtt1234567 tt1234567x tvmaze:123x imdb:0 tt1234567890123456789 _tvdb:99 tmdb:00123x",
+		"xtt1234567 tt1234567x tvmaze:123x imdb:0000000 tt133093 tt1234567890123456789 _tvdb:99 tmdb:00123x",
 	)
-	want := []string{"imdb:1234567", "imdb:12345678", "tmdb:45", "tmdb_movie:45", "tmdb_tv:45", "tvdb:12", "tvdb:42", "tvmaze:123"}
+	want := []string{"imdb:tt001234567", "imdb:tt1234567", "imdb:tt12345678", "tmdb:45", "tmdb_movie:45", "tmdb_tv:45", "tvdb:12", "tvdb:42", "tvmaze:123"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ExtractIdentifiers(...) = %v, want %v", got, want)
 	}
