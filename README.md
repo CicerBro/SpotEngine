@@ -126,14 +126,14 @@ By default, ID searches match identifiers in the posts themselves. To also find 
 | `tv_shows` | `id`, `title`, `year`, `imdb_id`, `tmdb_id`, `tvdb_id`, `tvmaze_id` |
 | `tv_show_aliases` | `tv_show_id` references `tv_shows.id`, plus one alternate `title` per row |
 
-Supply stable integer IDs or let PostgreSQL generate them. Use full IMDb strings such as `tt0133093`, positive integers for other providers and `NULL` for unknown IDs or years. Keep the IDs for a title together on one row. For example, this row lets a search for `tmdbid=603` find a movie posted with only its IMDb link or a title like `The.Matrix.1999.1080p`.
+Supply stable integer IDs or let PostgreSQL generate them. Use full IMDb strings such as `tt0133093`, positive integers for other providers and `NULL` for unknown IDs or years. Each provider ID must be unique within its column in each table. Keep the IDs for a title together on one row. For example, this row lets a search for `tmdbid=603` find a movie posted with only its IMDb link or a title like `The.Matrix.1999.1080p`.
 
 ```sql
 INSERT INTO movies (title, year, imdb_id, tmdb_id)
 VALUES ('The Matrix', 1999, 'tt0133093', 603);
 ```
 
-All requested IDs must resolve together. A resolved search accepts any linked ID or a matching title phrase. Movies require the release year for title matching. TV searches also check aliases with at least three letters or digits and apply any season, episode or date filters to every result. An explicit conflicting ID for a known provider rules out a spot. If no mapping exists or mappings disagree, SpotEngine falls back to matching the requested IDs directly.
+All requested IDs must resolve together. A resolved search accepts any linked ID or a matching title phrase. Movies require the release year for title matching. TV searches also check aliases with at least three letters or digits and apply any season, episode or date filters to every result. An explicit conflicting ID for a known provider rules out a spot. If no single row matches all requested IDs, SpotEngine falls back to matching the requested IDs directly.
 
 ## Hosting SpotEngine
 

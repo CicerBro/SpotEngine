@@ -11,6 +11,36 @@ import (
 	"app/tests"
 )
 
+func TestMediaIdentifiersAreUniqueWhenKnown(t *testing.T) {
+	for _, test := range []struct {
+		table, column string
+		id            any
+	}{
+		{"movies", "imdb_id", "tt0133093"},
+		{"movies", "tmdb_id", 603},
+		{"tv_shows", "imdb_id", "tt0903747"},
+		{"tv_shows", "tmdb_id", 1396},
+		{"tv_shows", "tvdb_id", 81189},
+		{"tv_shows", "tvmaze_id", 169},
+	} {
+		t.Run(test.table+"."+test.column, func(t *testing.T) {
+			ctx := tests.New(t).Context()
+			err := db.Table(test.table).Insert(ctx,
+				db.Values{"title": "First", test.column: nil},
+				db.Values{"title": "Second", test.column: nil},
+				db.Values{"title": "Original", test.column: test.id},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = db.Table(test.table).Insert(ctx, db.Values{"title": "Duplicate", test.column: test.id})
+			if !db.IsUniqueViolation(err) {
+				t.Fatalf("expected a unique violation, got %v", err)
+			}
+		})
+	}
+}
+
 func TestNewznabResolvesMoviesAtSearchTime(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
@@ -65,10 +95,6 @@ func TestNewznabResolvesShowsAndAliasesBeforeEpisodeFiltering(t *testing.T) {
 		VALUES (?, 'Heisenberg Show'), (?, 'BB'), (?, 'Day or Night')`, show, show, show); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO tv_shows (title, year, tvdb_id, imdb_id)
-		VALUES ('Breaking Bad', 2008, 81189, 'tt0903747')`); err != nil {
-		t.Fatal(err)
-	}
 
 	tv := []string{"01z01", "01a09"}
 	title := addNewznabSpot(t, client, "Breaking.Bad.S01E02", "01", tv, nil, 0)
@@ -93,7 +119,7 @@ func TestNewznabResolvesShowsAndAliasesBeforeEpisodeFiltering(t *testing.T) {
 	}
 }
 
-func TestNewznabUsesDirectIDsWhenMovieMetadataIsMissingOrAmbiguous(t *testing.T) {
+func TestNewznabExpandsMovieSearchAsMetadataBecomesAvailable(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
 	ctx := client.Context()
@@ -114,10 +140,6 @@ func TestNewznabUsesDirectIDsWhenMovieMetadataIsMissingOrAmbiguous(t *testing.T)
 		t.Fatal(err)
 	}
 	assertMediaResults(t, find(), 3, direct, linked, title)
-	if _, err := db.Exec(ctx, `INSERT INTO movies (title, imdb_id, tmdb_id) VALUES ('Unrelated', 'tt9999999', 603)`); err != nil {
-		t.Fatal(err)
-	}
-	assertMediaResults(t, find(), 1, direct)
 }
 
 func assertMediaResults(t *testing.T, feed newznabFeed, total int64, want ...newznabSpot) {

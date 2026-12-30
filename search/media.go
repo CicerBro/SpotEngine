@@ -37,8 +37,7 @@ func matchIdentifiers(ctx context.Context, query *db.Query, root int, groups [][
 		return nil, fmt.Errorf("resolve media identifiers: %w", err)
 	}
 
-	ids, titles := mediaMatches(root, rows)
-	if len(ids) == 0 {
+	if len(rows) != 1 {
 		// With no reliable mapping each requested provider must match the post itself.
 		for _, group := range groups {
 			query = query.WhereRaw("external_identifiers ??| ARRAY[?]::text[]", db.In(group))
@@ -46,6 +45,8 @@ func matchIdentifiers(ctx context.Context, query *db.Query, root int, groups [][
 		return query, nil
 	}
 
+	ids := rows[0].identifiers(root)
+	titles := rows[0].titleQueries(root)
 	providers := slices.Sorted(maps.Keys(ids))
 	identifiers := slices.Sorted(maps.Values(ids))
 	query = query.WhereGroup(func(q *db.Query) *db.Query {
@@ -95,33 +96,24 @@ func lookupMedia(ctx context.Context, root int, groups [][]string) ([]mediaRow, 
 	return query.Get[mediaRow](ctx)
 }
 
-func mediaMatches(root int, rows []mediaRow) (map[string]string, []string) {
-	ids := make(map[string]string)
+func (row mediaRow) titleQueries(root int) []string {
+	if root == 2000 && row.Year == nil {
+		return nil
+	}
+
 	var titles []string
-	for _, row := range rows {
-		// Duplicate source records can supply complementary IDs and aliases.
-		for provider, value := range row.identifiers(root) {
-			if existing, ok := ids[provider]; ok && existing != value {
-				return nil, nil
-			}
-			ids[provider] = value
-		}
-		if root == 2000 && row.Year == nil {
+	for _, title := range append([]string{row.Title}, row.Aliases.V...) {
+		words := joinWords(stripWildcards.Replace(title), " <-> ")
+		if words == "" || (title != row.Title && shortAlias(title)) {
 			continue
 		}
-		for _, title := range append([]string{row.Title}, row.Aliases.V...) {
-			words := joinWords(stripWildcards.Replace(title), " <-> ")
-			if words == "" || (title != row.Title && shortAlias(title)) {
-				continue
-			}
-			if root == 2000 {
-				words += " & " + strconv.Itoa(*row.Year)
-			}
-			titles = append(titles, "("+words+")")
+		if root == 2000 {
+			words += " & " + strconv.Itoa(*row.Year)
 		}
+		titles = append(titles, "("+words+")")
 	}
 	slices.Sort(titles)
-	return ids, slices.Compact(titles)
+	return slices.Compact(titles)
 }
 
 func (row mediaRow) identifiers(root int) map[string]string {
