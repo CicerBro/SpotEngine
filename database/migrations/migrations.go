@@ -20,4 +20,5 @@ var All = []db.Migration{
 	{Name: "2026_12_28_190100_create_media_tables", Run: createMediaTables},
 	{Name: "2026_12_29_010000_create_spot_reads", Run: createSpotReads},
 	{Name: "2026_12_30_130351_make_media_identifiers_unique", Run: makeMediaIdentifiersUnique},
+	{Name: "2026_12_31_114600_add_tv_and_movie_count_indexes_to_spots", Run: addTVAndMovieCountIndexesToSpots},
 }
