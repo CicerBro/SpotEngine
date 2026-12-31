@@ -35,7 +35,7 @@ Enrichment runs separately from the scan. SpotEngine fetched descriptions, image
 
 ## Install with Docker Compose
 
-Run these commands from the repository root. Compose pulls the SpotEngine image from GitHub Container Registry and starts PostgreSQL 19. The web server, scheduler and mail worker share the same image. To pin a version, set `RELEASE` in `.env` to a published tag such as `c481df3`. The default is `latest`.
+Run these commands from the repository root. Compose pulls the SpotEngine image from GitHub Container Registry and starts PostgreSQL 19. The web server, scheduler and queue worker share the same image. To pin a version, set `RELEASE` in `.env` to a published tag such as `c481df3`. The default is `latest`.
 
 If the package is private, sign in with `docker login ghcr.io` using an account with read access before pulling the image.
 
@@ -146,6 +146,35 @@ All requested IDs must resolve together. A resolved search accepts any linked ID
 - If another service manages password resets, set `PASSWORD_RESETS_ENABLED=false`. This hides **Forgot password?**, blocks reset links and removes the need for Mailtrap credentials. Signed-in users can still change their password. Imported Spotweb users keep their API keys but need a password before they can sign in. Keep the `queue` worker running for admin cleanup jobs.
 - To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler queue`.
 - Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly. Compose stores PostgreSQL files in `data/postgres`. Set `POSTGRES_DATA` to keep them on another disk.
+
+### PostgreSQL memory and disk usage
+
+Compose limits the `db` container to **4 GiB of RAM** and disables swap by setting [`memswap_limit`](https://docs.docker.com/reference/compose-file/container-spec/#memswap_limit) equal to `mem_limit`. These settings apply only to the bundled PostgreSQL server. Override them in `.env`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `POSTGRES_MEMORY_LIMIT` | `4g` | Hard limit for the database container |
+| `POSTGRES_SHARED_BUFFERS` | `1GB` | PostgreSQL cache for table and index pages |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `3GB` | Planner estimate of available cache, including shared buffers. Reserves no RAM |
+| `POSTGRES_WORK_MEM` | `4MB` | Base budget per sort or hash operation. A query may run several at once |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `128MB` | Budget for maintenance operations such as vacuuming and building indexes |
+| `POSTGRES_MAX_WAL_SIZE` | `2GB` | Soft disk threshold for checkpoints. The write-ahead log can grow larger during backfills |
+
+If you lower the limit, adjust the buffers and cache estimate too. Leave room for concurrent searches, enrichment and vacuum workers. The kernel can kill PostgreSQL if the container runs out of memory. Check usage during a backfill with `docker stats "$(docker compose ps -q db)"`.
+
+After changing these settings, run `docker compose up -d --wait db` during a maintenance window. Recreating the database container briefly interrupts connections.
+
+### Optional ZFS setup
+
+The default `data/postgres` directory works on ZFS. For a new installation, you can give PostgreSQL its own dataset. Replace `rpool` with your pool name and choose an unused mount point.
+
+```sh
+sudo zfs create -o mountpoint=/var/lib/spotengine/postgres -o recordsize=32K \
+    -o compression=lz4 -o atime=off -o sync=standard rpool/spotengine
+zfs list -o name,mounted,mountpoint rpool/spotengine
+```
+
+Once mounted, set `POSTGRES_DATA=/var/lib/spotengine/postgres` in `.env` before the first database start. **Changing this path does not migrate an existing database.**
 
 ### Updating
 

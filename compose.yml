@@ -20,6 +20,20 @@ x-app: &app
 services:
     db:
         image: postgres:19
+        mem_limit: ${POSTGRES_MEMORY_LIMIT:-4g}
+        memswap_limit: ${POSTGRES_MEMORY_LIMIT:-4g}
+        command:
+            - postgres
+            - -c
+            - shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}
+            - -c
+            - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
+            - -c
+            - work_mem=${POSTGRES_WORK_MEM:-4MB}
+            - -c
+            - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+            - -c
+            - max_wal_size=${POSTGRES_MAX_WAL_SIZE:-2GB}
         environment:
             POSTGRES_DB: spotengine
             POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localtest}
