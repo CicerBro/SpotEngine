@@ -60,6 +60,11 @@ func Destroy(r *web.Request) *web.Response {
 
 func Failure(err error) *web.Response {
 	switch {
+	case errors.Is(err, actions.ErrProvisioningUserNotFound):
+		return web.JSON(map[string]string{
+			"code":    "provisioning_user_not_found",
+			"message": "Provisioning user not found.",
+		}).WithStatus(http.StatusNotFound)
 	case errors.Is(err, actions.ErrProvisioningAdmin):
 		return web.Abort(http.StatusForbidden)
 	case errors.Is(err, actions.ErrDuplicateUsername), errors.Is(err, actions.ErrDuplicateEmail),
@@ -69,5 +74,5 @@ func Failure(err error) *web.Response {
 	if field, message, ok := actions.InvalidField(err); ok {
 		return web.Invalid(field, message)
 	}
-	return web.Fail(err)
+	return web.Fail(&web.Error{Status: web.StatusOf(err), Err: err})
 }

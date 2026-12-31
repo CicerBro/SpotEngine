@@ -13,7 +13,10 @@ import (
 	"app/models"
 )
 
-var ErrProvisioningAdmin = errors.New("provisioning cannot manage administrators")
+var (
+	ErrProvisioningAdmin        = errors.New("provisioning cannot manage administrators")
+	ErrProvisioningUserNotFound = errors.New("provisioning user not found")
+)
 
 func LinkExternalUser(ctx context.Context, target models.User, externalID, operator string) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
@@ -57,7 +60,7 @@ func ProvisionUser(ctx context.Context, input ProvisionedUser) (models.User, boo
 			return models.User{}, err
 		}
 		user, err := lockProvisionedUser(ctx, input.ExternalID)
-		if db.IsNotFound(err) {
+		if errors.Is(err, ErrProvisioningUserNotFound) {
 			account.ExternalID = &input.ExternalID
 			if input.Active != nil {
 				account.Active = *input.Active
@@ -109,6 +112,9 @@ func syncProvisionedUser(ctx context.Context, user *models.User, account models.
 
 func lockProvisionedUser(ctx context.Context, externalID string) (models.User, error) {
 	user, err := model.Query[models.User]().WhereEq("external_id", externalID).LockForUpdate().First(ctx)
+	if db.IsNotFound(err) {
+		return models.User{}, ErrProvisioningUserNotFound
+	}
 	if err != nil {
 		return models.User{}, err
 	}

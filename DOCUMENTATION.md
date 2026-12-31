@@ -127,7 +127,22 @@ PUT requires `username` and `email`. The display name defaults to the supplied u
 
 Suspension blocks browser and Newznab access, preserving the key for reactivation. Suspension and password generation invalidate sessions and outstanding reset links. SpotEngine records account changes and key reads in `account_security_events`.
 
-Missing or invalid credentials return `401`. Administrators are protected (`403`). Unknown IDs and public IPs return `404`. Identity conflicts and unavailable credentials return `409`. Invalid fields return `422`.
+### Errors
+
+PATCH, DELETE, both API key operations and password generation require an existing account. If the client IP is allowed and the bearer token is valid, a lookup that finds no account for the external ID returns `404` with this JSON body.
+
+```json
+{
+    "code": "provisioning_user_not_found",
+    "message": "Provisioning user not found."
+}
+```
+
+Treat an account as missing only when both the `404` status and the `provisioning_user_not_found` code are present. This includes a repeated DELETE. PUT still creates the account if it is missing.
+
+Blocked IPs receive a generic `404`. Disabled routes and reverse proxies can also produce a `404` without this code. In those cases, check the route, network and proxy configuration before retrying.
+
+Missing or invalid bearer tokens return `401` from an allowed IP. Administrators are protected (`403`). Identity conflicts and unavailable credentials return `409`. Invalid fields return `422`.
 
 ### Link an existing account
 

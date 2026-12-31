@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/model"
+	"go.laravel.com/webtest"
 
 	"app/tests"
 )
@@ -30,25 +31,63 @@ func accountPayload() map[string]any {
 	return map[string]any{"username": "Reader", "email": "Reader@spotengine.test"}
 }
 
+func requestsRequiringProvisionedUser(client *laraveltest.Client) []*webtest.Response {
+	return []*webtest.Response{
+		client.PatchJSON(accountPath, map[string]bool{"active": false}),
+		client.GetJSON(accountPath + "/api-key"),
+		client.PostJSON(accountPath+"/api-key", nil),
+		client.PostJSON(accountPath+"/password", nil),
+		client.DeleteJSON(accountPath),
+	}
+}
+
+func assertProvisioningUserNotFound(response *webtest.Response) {
+	response.AssertNotFound().AssertHeader("Cache-Control", "private, no-store").
+		AssertExactJSON(map[string]string{
+			"code":    "provisioning_user_not_found",
+			"message": "Provisioning user not found.",
+		})
+}
+
 func TestProvisioningDisabledByDefault(t *testing.T) {
 	client := tests.New(t).WithIP("127.0.0.1").WithToken(provisioningToken)
-	client.PutJSON(accountPath, accountPayload()).AssertNotFound()
-	client.GetJSON(accountPath + "/api-key").AssertNotFound()
+	client.PutJSON(accountPath, accountPayload()).AssertNotFound().AssertDontSee("provisioning_user_not_found")
+	for _, response := range requestsRequiringProvisionedUser(client) {
+		response.AssertNotFound().AssertDontSee("provisioning_user_not_found")
+	}
 	client.AssertDatabaseEmpty("users")
 }
 
 func TestProvisioningRequiresPrivateNetworkAndBearerToken(t *testing.T) {
 	client := provisioningClient(t)
-	client.WithIP("203.0.113.8").WithHeader("X-Forwarded-For", "127.0.0.1").
-		PutJSON(accountPath, accountPayload()).AssertNotFound()
-	client.WithToken("wrong").PutJSON(accountPath, accountPayload()).AssertUnauthorized().
-		AssertHeader("WWW-Authenticate", "Bearer")
+	public := client.WithIP("203.0.113.8").WithHeader("X-Forwarded-For", "127.0.0.1")
+	public.PutJSON(accountPath, accountPayload()).AssertNotFound().AssertDontSee("provisioning_user_not_found")
+	for _, response := range requestsRequiringProvisionedUser(public) {
+		response.AssertNotFound().AssertHeader("Cache-Control", "private, no-store").
+			AssertDontSee("provisioning_user_not_found")
+	}
+
+	invalid := client.WithToken("wrong")
+	invalid.PutJSON(accountPath, accountPayload()).AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer")
+	for _, response := range requestsRequiringProvisionedUser(invalid) {
+		response.AssertUnauthorized().AssertHeader("WWW-Authenticate", "Bearer").
+			AssertHeader("Cache-Control", "private, no-store").AssertJSONMissingPath("code")
+	}
 	client.WithHeader("Authorization", "").GetJSON(accountPath + "/api-key?apikey=" + provisioningToken).AssertUnauthorized()
-	client.WithToken("wrong").PatchJSON(accountPath, nil).AssertUnauthorized()
-	client.WithToken("wrong").PostJSON(accountPath+"/api-key", nil).AssertUnauthorized()
-	client.WithToken("wrong").PostJSON(accountPath+"/password", nil).AssertUnauthorized()
-	client.WithToken("wrong").DeleteJSON(accountPath).AssertUnauthorized()
 	client.AssertDatabaseEmpty("users")
+}
+
+func TestProvisioningLookupFailureDoesNotReportMissingUser(t *testing.T) {
+	client := provisioningClient(t)
+	client.PutJSON(accountPath, accountPayload()).AssertCreated()
+	if _, err := db.Exec(client.Context(), "SET LOCAL search_path TO pg_catalog"); err != nil {
+		t.Fatal(err)
+	}
+
+	client.GetJSON(accountPath+"/api-key").AssertStatus(500).
+		AssertHeader("Cache-Control", "private, no-store").
+		AssertJSONMissingPath("code").AssertJSONMissingPath("api_key").
+		AssertDontSee("users").AssertDontSee("SQLSTATE")
 }
 
 func TestProvisioningCreatesAndSyncsByStableExternalID(t *testing.T) {
@@ -74,8 +113,8 @@ func TestProvisioningCreatesAndSyncsByStableExternalID(t *testing.T) {
 	client.AssertDatabaseCount("account_security_events", 2)
 	emails.AssertNothingSent()
 	client.DeleteJSON(accountPath).AssertNoContent()
-	client.DeleteJSON(accountPath).AssertNotFound()
-	client.GetJSON(accountPath + "/api-key").AssertNotFound()
+	assertProvisioningUserNotFound(client.DeleteJSON(accountPath))
+	assertProvisioningUserNotFound(client.GetJSON(accountPath + "/api-key"))
 	client.AssertDatabaseEmpty("users")
 }
 
@@ -83,9 +122,9 @@ func TestProvisioningRejectsConflictsAndUnmanagedAccounts(t *testing.T) {
 	client := provisioningClient(t)
 	user := identityUser(t, client, "reader", "local password")
 	client.PutJSON(accountPath, accountPayload()).AssertStatus(409)
-	client.GetJSON(accountPath + "/api-key").AssertNotFound()
-	client.PatchJSON(accountPath, map[string]bool{"active": false}).AssertNotFound()
-	client.DeleteJSON(accountPath).AssertNotFound()
+	for _, response := range requestsRequiringProvisionedUser(client) {
+		assertProvisioningUserNotFound(response)
+	}
 	client.PutJSON(accountPath, map[string]string{"email": "invalid", "username": "hello"}).AssertInvalid("email")
 	client.PutJSON(accountPath, map[string]string{"email": "person@spotengine.test", "username": "bad name"}).AssertInvalid("username")
 	client.PatchJSON(accountPath, map[string]any{}).AssertInvalid("active")
@@ -194,7 +233,7 @@ func TestProvisioningExplicitLinkPreservesImportedCredentials(t *testing.T) {
 	const prompt = `Allow provisioning ID "customer-42" to manage "reader" ("reader@spotengine.test")?`
 
 	client.Command(command, laraveltest.Answer(prompt, "no")).AssertSuccessful()
-	client.GetJSON(accountPath + "/api-key").AssertNotFound()
+	assertProvisioningUserNotFound(client.GetJSON(accountPath + "/api-key"))
 	client.Command(command, laraveltest.Answer(prompt, "yes")).AssertSuccessful()
 	client.PutJSON(accountPath, accountPayload()).AssertOK()
 	client.GetJSON(accountPath+"/api-key").AssertOK().AssertJSONPath("api_key", reader.APIKey)
