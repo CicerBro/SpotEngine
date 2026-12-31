@@ -27,6 +27,14 @@ func provisioningClient(t *testing.T) *laraveltest.Client {
 	})).WithIP("10.2.3.4").WithToken(provisioningToken)
 }
 
+func adminProvisioningClient(t *testing.T) *laraveltest.Client {
+	t.Helper()
+	return tests.New(t, laraveltest.Env(map[string]string{
+		"PROVISIONING_API_TOKEN":               provisioningToken,
+		"PROVISIONING_ALLOW_ADMIN_CREDENTIALS": "true",
+	})).WithIP("10.2.3.4").WithToken(provisioningToken)
+}
+
 func accountPayload() map[string]any {
 	return map[string]any{"username": "Reader", "email": "Reader@spotengine.test"}
 }
@@ -153,6 +161,128 @@ func TestProvisioningCannotManagePromotedAccounts(t *testing.T) {
 	client.PostJSON(accountPath+"/password", nil).AssertForbidden()
 	client.DeleteJSON(accountPath).AssertForbidden()
 	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "admin": true, "active": true, "api_key": user.APIKey})
+}
+
+func TestProvisioningAdministratorLinkRequiresConfirmation(t *testing.T) {
+	client := adminProvisioningClient(t)
+	user := identityUser(t, client, "reader", "local password")
+	enrolledCommandAccount(t, client, &user, user.AuthPassword())
+	client.Command("spot:admin:promote reader", laraveltest.Answer(
+		`Promote "reader" ("reader@spotengine.test") to administrator?`, "yes",
+	)).AssertSuccessful()
+
+	const command = "spot:user:link reader customer-42"
+	const prompt = `Allow provisioning ID "customer-42" to read and rotate the API key and reset the password for administrator "reader" ("reader@spotengine.test")?`
+	client.Command(command + " --no-interaction").AssertSuccessful()
+	client.Command(command, laraveltest.Answer(prompt, "no")).AssertSuccessful()
+	client.PutJSON(accountPath, accountPayload()).AssertStatus(409)
+	for _, response := range requestsRequiringProvisionedUser(client) {
+		assertProvisioningUserNotFound(response)
+	}
+	client.AssertDatabaseCount("account_security_events", 1)
+
+	client.Command(command, laraveltest.Answer(prompt, "yes")).AssertSuccessful().
+		AssertOutputMissing(user.APIKey).AssertErrorOutputMissing(user.APIKey)
+	client.Command("spot:user:link reader different").AssertFailed().AssertErrorOutputContains("already has an external ID")
+	assertProvisioningUserNotFound(client.GetJSON("/internal/users/Customer-42/api-key"))
+	client.GetJSON(accountPath + "/api-key").AssertOK().AssertExactJSON(map[string]string{"api_key": user.APIKey})
+	client.AssertDatabaseCount("users", 1)
+	client.AssertDatabaseHas("users", db.Values{
+		"id": user.ID, "external_id": "customer-42", "admin": true, "active": true,
+		"username": user.Username, "email": user.Email, "display_name": user.DisplayName,
+		"password": user.AuthPassword(), "api_key": user.APIKey,
+	})
+	client.Refresh(&user)
+	if !auth.HasTwoFactor(&user) {
+		t.Fatal("administrator link cleared two-factor authentication")
+	}
+	client.AssertDatabaseHas("account_security_events", db.Values{"target_id": user.ID, "action": "admin_promoted"})
+	client.AssertDatabaseHas("account_security_events", db.Values{"target_id": user.ID, "action": "account_linked", "outcome": "succeeded"})
+}
+
+func TestProvisioningAdministratorCredentialsOnly(t *testing.T) {
+	client := adminProvisioningClient(t)
+	ctx := client.Context()
+	const original = "local password"
+	user := identityUser(t, client, "owner", original)
+	credentials, err := auth.GenerateTwoFactorCredentials(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Update(ctx, &user, db.Values{"admin": true, "external_id": "customer-42", "two_factor": credentials}); err != nil {
+		t.Fatal(err)
+	}
+	browser := client.NewBrowser()
+	attemptPasswordLogin(browser, user, original).AssertRedirect("/two-factor-challenge")
+	browser.Post("/two-factor-challenge", url.Values{"code": {credentials.CurrentCode(ctx)}}).AssertRedirect("/")
+
+	body := accountPayload()
+	body["admin"], body["active"] = false, false
+	client.PutJSON(accountPath, body).AssertForbidden()
+	client.PatchJSON(accountPath, map[string]bool{"active": false}).AssertForbidden()
+	client.DeleteJSON(accountPath).AssertForbidden()
+	client.WithIP("203.0.113.8").GetJSON(accountPath + "/api-key").AssertNotFound().AssertDontSee("provisioning_user_not_found")
+	client.WithToken("wrong").PostJSON(accountPath+"/api-key", nil).AssertUnauthorized()
+	client.WithHeader("Authorization", "").PostJSON(accountPath+"/password", nil).AssertUnauthorized()
+	client.AssertDatabaseEmpty("account_security_events")
+
+	client.GetJSON(accountPath+"/api-key").AssertOK().AssertHeader("Cache-Control", "private, no-store").
+		AssertExactJSON(map[string]string{"api_key": user.APIKey})
+	key := client.PostJSON(accountPath+"/api-key", nil).AssertOK().AssertJSONCount("", 1).
+		AssertHeader("Cache-Control", "private, no-store").JSON[map[string]string]()["api_key"]
+	if len(key) != 40 || key == user.APIKey {
+		t.Fatal("administrator key was not rotated")
+	}
+	browser.Get("/profile").AssertOK()
+	password := client.PostJSON(accountPath+"/password", nil).AssertOK().AssertJSONCount("", 1).
+		AssertHeader("Cache-Control", "private, no-store").JSON[map[string]string]()["password"]
+	browser.Get("/profile").AssertRedirect("/login")
+	client.Refresh(&user)
+	if user.APIKey != key || len(password) < 20 || !hash.Check(password, user.AuthPassword()) || hash.Check(original, user.AuthPassword()) {
+		t.Fatal("administrator credentials were not replaced")
+	}
+	attemptPasswordLogin(client.NewBrowser(), user, password).AssertRedirect("/two-factor-challenge")
+	client.AssertDatabaseHas("users", db.Values{
+		"id": user.ID, "admin": true, "active": true, "external_id": "customer-42",
+		"username": "owner", "display_name": "owner", "email": "owner@spotengine.test",
+	})
+	client.AssertDatabaseCount("account_security_events", 3)
+	for _, action := range []string{"api_key_read", "api_key_rotated", "password_generated"} {
+		client.AssertDatabaseHas("account_security_events", db.Values{
+			"target_id": user.ID, "operator": "provisioning", "action": action,
+			"reason": "Provisioning API", "outcome": "succeeded",
+		})
+	}
+}
+
+func TestProvisioningAdminOptInPreservesMemberAccessAndCredentialRestrictions(t *testing.T) {
+	client := adminProvisioningClient(t)
+	body := accountPayload()
+	body["admin"] = true
+	client.PutJSON(accountPath, body).AssertCreated()
+	user := findCommandAccount(t, client, "reader")
+	if user.Admin {
+		t.Fatal("provisioning created an administrator")
+	}
+	client.PatchJSON(accountPath, map[string]bool{"active": false}).AssertNoContent()
+	client.PatchJSON(accountPath, map[string]bool{"active": true}).AssertNoContent()
+	client.GetJSON(accountPath+"/api-key").AssertOK().AssertJSONPath("api_key", user.APIKey)
+	client.PostJSON(accountPath+"/password", nil).AssertOK()
+
+	if err := model.Update(client.Context(), &user, db.Values{"admin": true, "must_reenroll_two_factor": true}); err != nil {
+		t.Fatal(err)
+	}
+	client.GetJSON(accountPath + "/api-key").AssertStatus(409)
+	client.PostJSON(accountPath+"/api-key", nil).AssertStatus(409)
+	client.PostJSON(accountPath+"/password", nil).AssertOK()
+	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "must_reenroll_two_factor": true, "api_key": user.APIKey})
+	if err := model.Update(client.Context(), &user, db.Values{"active": false, "must_reenroll_two_factor": false}); err != nil {
+		t.Fatal(err)
+	}
+	client.GetJSON(accountPath + "/api-key").AssertStatus(409)
+	client.PostJSON(accountPath+"/api-key", nil).AssertStatus(409)
+	client.PostJSON(accountPath+"/password", nil).AssertStatus(409)
+	client.PatchJSON(accountPath, map[string]bool{"active": true}).AssertForbidden()
 }
 
 func TestProvisioningAccessAndKeyRotation(t *testing.T) {

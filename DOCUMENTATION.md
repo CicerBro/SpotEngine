@@ -142,7 +142,7 @@ Treat an account as missing only when both the `404` status and the `provisionin
 
 Blocked IPs receive a generic `404`. Disabled routes and reverse proxies can also produce a `404` without this code. In those cases, check the route, network and proxy configuration before retrying.
 
-Missing or invalid bearer tokens return `401` from an allowed IP. Administrators are protected (`403`). Identity conflicts and unavailable credentials return `409`. Invalid fields return `422`.
+Missing or invalid bearer tokens return `401` from an allowed IP. Administrator operations return `403` except for the optional credential access described below. Identity conflicts and unavailable credentials return `409`. Invalid fields return `422`.
 
 ### Link an existing account
 
@@ -152,7 +152,17 @@ Matching names and email addresses never grant control of an existing account. T
 docker compose exec http ./app spot:user:link reader member-42
 ```
 
-The command refuses administrator accounts, previously linked accounts and IDs already in use.
+The command refuses previously linked accounts and IDs already in use. By default it also refuses administrators.
+
+### Optional administrator credential access
+
+`PROVISIONING_ALLOW_ADMIN_CREDENTIALS` defaults to `false`. To let administrators manage their own credentials through the calling service, set it to `true` in the server environment and recreate the HTTP service. Review existing links first. The setting applies to **all linked administrators**, including members promoted after linking.
+
+For an unlinked administrator, verify the external ID and run `spot:user:link` as shown above. The operator must explicitly confirm access to the administrator's API key and password. Linking preserves the account, credentials, two-factor settings and history. Only the exact external ID identifies the account on subsequent requests.
+
+The service can read or rotate the Newznab key with `GET` or `POST /internal/users/{id}/api-key` and generate a replacement password with `POST /internal/users/{id}/password`. Inactive accounts cannot use these operations. Required two-factor re-enrollment blocks key access. Password generation revokes sessions and reset links and preserves two-factor requirements. Provisioning can only create ordinary members. Administrator `PUT`, `PATCH` and `DELETE` requests always return `403`.
+
+**Trust boundary.** SpotEngine authenticates the calling service with the bearer token. The service must authenticate the signed-in member, verify ownership of the linked account and derive the external ID from that member before each request. Anyone with the token and private network access could read or replace a linked administrator's API key or reset their password, potentially taking over the account. Keep tokens and credential responses out of logs, traces and security events.
 
 ## Legacy signatures and moderation
 

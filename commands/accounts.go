@@ -197,7 +197,7 @@ type LinkExternalUser struct{}
 
 func (*LinkExternalUser) Name() string { return "spot:user:link" }
 func (*LinkExternalUser) Description() string {
-	return "Link an existing non-admin account to an external provisioning ID"
+	return "Link an existing account to an external provisioning ID"
 }
 
 func (*LinkExternalUser) Arguments() []laravel.Argument {
@@ -216,13 +216,16 @@ func (*LinkExternalUser) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
-	if target.Admin {
+	if target.Admin && !services.From(ctx).ProvisionAdminCredentials {
 		return actions.ErrProvisioningAdmin
 	}
 	if target.ExternalID != nil {
 		return errors.New("this account already has an external ID")
 	}
 	prompt := fmt.Sprintf("Allow provisioning ID %q to manage %q (%q)?", externalID, target.Username, target.Email)
+	if target.Admin {
+		prompt = fmt.Sprintf("Allow provisioning ID %q to read and rotate the API key and reset the password for administrator %q (%q)?", externalID, target.Username, target.Email)
+	}
 	ok, err := c.Confirm(ctx, prompt, false)
 	if err != nil {
 		return err

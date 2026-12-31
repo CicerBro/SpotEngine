@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/str"
 
 	"app/models"
+	"app/services"
 )
 
 var (
@@ -19,11 +20,14 @@ var (
 )
 
 func LinkExternalUser(ctx context.Context, target models.User, externalID, operator string) error {
+	if target.Admin && !services.From(ctx).ProvisionAdminCredentials {
+		return ErrProvisioningAdmin
+	}
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		// Check the identity again after the operator confirms the link.
 		changed, err := model.Query[models.User]().WhereEq("id", target.ID).
 			WhereEq("username", target.Username).WhereEq("email", target.Email).
-			WhereEq("admin", false).WhereNull("external_id").
+			WhereEq("admin", target.Admin).WhereNull("external_id").
 			Update(ctx, db.Values{"external_id": externalID})
 		if db.IsUniqueViolation(err) {
 			return errors.New("that external ID is already linked to another account")
@@ -59,7 +63,7 @@ func ProvisionUser(ctx context.Context, input ProvisionedUser) (models.User, boo
 		if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "provision:"+input.ExternalID); err != nil {
 			return models.User{}, err
 		}
-		user, err := lockProvisionedUser(ctx, input.ExternalID)
+		user, err := lockProvisionedUser(ctx, input.ExternalID, false)
 		if errors.Is(err, ErrProvisioningUserNotFound) {
 			account.ExternalID = &input.ExternalID
 			if input.Active != nil {
@@ -110,7 +114,7 @@ func syncProvisionedUser(ctx context.Context, user *models.User, account models.
 	return nil
 }
 
-func lockProvisionedUser(ctx context.Context, externalID string) (models.User, error) {
+func lockProvisionedUser(ctx context.Context, externalID string, allowAdmin bool) (models.User, error) {
 	user, err := model.Query[models.User]().WhereEq("external_id", externalID).LockForUpdate().First(ctx)
 	if db.IsNotFound(err) {
 		return models.User{}, ErrProvisioningUserNotFound
@@ -118,7 +122,7 @@ func lockProvisionedUser(ctx context.Context, externalID string) (models.User, e
 	if err != nil {
 		return models.User{}, err
 	}
-	if user.Admin {
+	if user.Admin && !allowAdmin {
 		return models.User{}, ErrProvisioningAdmin
 	}
 	return user, nil
@@ -126,7 +130,7 @@ func lockProvisionedUser(ctx context.Context, externalID string) (models.User, e
 
 func SetProvisionedAccess(ctx context.Context, externalID string, active bool) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		user, err := lockProvisionedUser(ctx, externalID)
+		user, err := lockProvisionedUser(ctx, externalID, false)
 		if err != nil {
 			return err
 		}
@@ -155,7 +159,7 @@ func setProvisionedAccess(ctx context.Context, user *models.User, active bool) e
 
 func DeleteProvisionedUser(ctx context.Context, externalID string) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		user, err := lockProvisionedUser(ctx, externalID)
+		user, err := lockProvisionedUser(ctx, externalID, false)
 		if err != nil {
 			return err
 		}
@@ -166,14 +170,22 @@ func DeleteProvisionedUser(ctx context.Context, externalID string) error {
 	})
 }
 
+func lockProvisionedCredentials(ctx context.Context, externalID string) (models.User, error) {
+	user, err := lockProvisionedUser(ctx, externalID, services.From(ctx).ProvisionAdminCredentials)
+	if err != nil {
+		return models.User{}, err
+	}
+	if !user.Active {
+		return models.User{}, ErrInactiveAccount
+	}
+	return user, nil
+}
+
 func ProvisionedAPIKey(ctx context.Context, externalID string, rotate bool) (string, error) {
 	return db.TransactionValue(ctx, func(ctx context.Context) (string, error) {
-		user, err := lockProvisionedUser(ctx, externalID)
+		user, err := lockProvisionedCredentials(ctx, externalID)
 		if err != nil {
 			return "", err
-		}
-		if !user.Active {
-			return "", ErrInactiveAccount
 		}
 		if user.MustReenrollTwoFactor {
 			return "", ErrEnrollmentRequired
@@ -193,12 +205,9 @@ func ProvisionedAPIKey(ctx context.Context, externalID string, rotate bool) (str
 
 func GenerateProvisionedPassword(ctx context.Context, externalID string) (string, error) {
 	return db.TransactionValue(ctx, func(ctx context.Context) (string, error) {
-		user, err := lockProvisionedUser(ctx, externalID)
+		user, err := lockProvisionedCredentials(ctx, externalID)
 		if err != nil {
 			return "", err
-		}
-		if !user.Active {
-			return "", ErrInactiveAccount
 		}
 		password := str.Password(24)
 		hashed, err := hash.Make(ctx, password)

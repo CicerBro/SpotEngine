@@ -25,6 +25,7 @@ type Services struct {
 	Defaults                   settings.Values[int]
 	RegistrationOpen           bool
 	PasswordResetsEnabled      bool
+	ProvisionAdminCredentials  bool
 	LoginMessage               string
 	NewznabRateLimit           int
 	ImageBrowserCacheTTL       time.Duration
@@ -83,17 +84,18 @@ func New(env *config.Env, app *laravel.App) Services {
 		return spot, err
 	})
 	return Services{
-		Defaults:              defaults,
-		RegistrationOpen:      env.Bool("REGISTRATION_OPEN"),
-		PasswordResetsEnabled: PasswordResetsEnabled(env),
-		LoginMessage:          strings.TrimSpace(env.String("LOGIN_MESSAGE")),
-		NewznabRateLimit:      max(1, env.Int("NEWZNAB_RATE_LIMIT_PER_MINUTE", 60)),
-		ImageBrowserCacheTTL:  time.Duration(env.Int("CACHE_IMAGE_BROWSER_DAYS", 30)) * day,
-		SpotwebDSN:            env.String("SPOTWEB_DB_DSN"),
-		BlacklistURL:          env.String("SPOTENGINE_BLACKLIST_URL", "https://spotlist.store/spotnet/blacklist.xml"),
-		WhitelistURL:          env.String("SPOTENGINE_WHITELIST_URL", "https://spotlist.store/spotnet/whitelist.xml"),
-		Retrieval:             catalog,
-		Downloads:             media,
+		Defaults:                  defaults,
+		RegistrationOpen:          env.Bool("REGISTRATION_OPEN"),
+		PasswordResetsEnabled:     PasswordResetsEnabled(env),
+		ProvisionAdminCredentials: env.Bool("PROVISIONING_ALLOW_ADMIN_CREDENTIALS"),
+		LoginMessage:              strings.TrimSpace(env.String("LOGIN_MESSAGE")),
+		NewznabRateLimit:          max(1, env.Int("NEWZNAB_RATE_LIMIT_PER_MINUTE", 60)),
+		ImageBrowserCacheTTL:      time.Duration(env.Int("CACHE_IMAGE_BROWSER_DAYS", 30)) * day,
+		SpotwebDSN:                env.String("SPOTWEB_DB_DSN"),
+		BlacklistURL:              env.String("SPOTENGINE_BLACKLIST_URL", "https://spotlist.store/spotnet/blacklist.xml"),
+		WhitelistURL:              env.String("SPOTENGINE_WHITELIST_URL", "https://spotlist.store/spotnet/whitelist.xml"),
+		Retrieval:                 catalog,
+		Downloads:                 media,
 	}
 }
 

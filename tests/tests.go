@@ -26,6 +26,7 @@ func testOptions(with []laraveltest.Option) []laraveltest.Option {
 			"REGISTRATION_OPEN":                       "false",
 			"PASSWORD_RESETS_ENABLED":                 "true",
 			"PROVISIONING_API_TOKEN":                  "",
+			"PROVISIONING_ALLOW_ADMIN_CREDENTIALS":    "false",
 			"SPOTWEB_DB_DSN":                          "",
 			"MAILTRAP_API_KEY":                        "",
 			"MAILTRAP_SANDBOX_ID":                     "",
