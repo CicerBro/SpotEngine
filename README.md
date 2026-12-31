@@ -190,13 +190,13 @@ Once mounted, set `POSTGRES_DATA=/var/lib/spotengine/postgres` in `.env` before 
 
 ### Updating
 
-If you pinned a version, update `RELEASE` in `.env` first. Pull the image and update the database before replacing the running services.
+If you pinned a version, update `RELEASE` in `.env` first. Leave PostgreSQL running. Pull the shared image, run migrations, then recreate the web server, scheduler and queue worker so all three run the same release.
 
 ```sh
-docker compose pull http
-docker compose run --rm http migrate --force
+docker compose pull http scheduler queue
+docker compose run --rm --no-deps http migrate --force
 docker compose exec queue ./app queue:restart
-docker compose up -d --no-build --wait http scheduler queue
+docker compose up -d --no-deps --force-recreate --wait http scheduler queue
 docker compose ps
 ```
 
