@@ -30,9 +30,11 @@ The scheduler runs `spot:retrieve-reports --limit=100000` every 15 minutes. It c
 docker compose exec http ./app spot:retrieve-reports
 ```
 
-The spot group (`NNTP_GROUP=free.pt`) and report group (`NNTP_REPORT_GROUP=free.willey`) must be different. Each has its own checkpoints. Use `--backfill` to scan only older reports or `--reset-backfill` to rescan from the original boundary. In **Admin**, the **Added** column for a reports run counts newly recorded reports.
+The spot group (`NNTP_GROUP=free.pt`) and report group (`NNTP_REPORT_GROUP=free.willey`) must be different. Each has its own checkpoints. Use `--backfill` to scan only older reports. In **Admin**, the **Added** column shows the number of reports applied to existing spots.
 
-SpotEngine reads `REPORT <message-id> title` subjects from NNTP overviews. It keeps only a fingerprint of each report's message ID and the target spot's message ID. Repeated articles count once, and reports are visible even when the spot arrives later. A flag beside a catalog title shows a positive count. Spot details always show the count. Reports alone never remove a spot.
+SpotEngine reads `REPORT <message-id> title` subjects from NNTP overviews and stores only `spots.report_count`. A flag beside a catalog title shows a positive count. Spot details always show the count. Reports alone never remove a spot.
+
+Each batch counts duplicate message IDs once and commits the increments together with its checkpoint. SpotEngine skips reports for spots it has not indexed yet. Backfill spots first when importing history. Report scans do not support `--reset-backfill`. Replaying an article in a later batch or switching to a provider with overlapping history can count it again.
 
 ### Enrichment
 

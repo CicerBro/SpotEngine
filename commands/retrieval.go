@@ -28,6 +28,7 @@ func (*Retrieve) Description() string { return "Retrieve new spots or backfill o
 
 func (command *Retrieve) Flags(flags *flag.FlagSet) {
 	scanFlags(flags, &command.options)
+	flags.BoolVar(&command.options.ResetBackfill, "reset-backfill", false, "Restart backfill from the initial scan boundary")
 	flags.BoolVar(&command.options.ReplayModeration, "replay-moderation", false, "Replay moderation from previously scanned articles without moving checkpoints")
 	flags.BoolVar(&command.options.InitialScan, "initial-scan", false, "Store overviews and defer HEAD requests to enrichment")
 }
@@ -58,7 +59,6 @@ func (command *RetrieveReports) Run(ctx context.Context, c *console.Console) err
 func scanFlags(flags *flag.FlagSet, options *retrieval.RetrieveOptions) {
 	batchSizeFlag(flags, &options.BatchSize)
 	flags.BoolVar(&options.Backfill, "backfill", false, "Only scan older articles")
-	flags.BoolVar(&options.ResetBackfill, "reset-backfill", false, "Restart backfill from the initial scan boundary")
 	flags.Int64Var(&options.Limit, "limit", 0, "Maximum article numbers to scan this run (0 uses the full available range)")
 }
 

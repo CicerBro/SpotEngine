@@ -8,41 +8,38 @@ import (
 	"app/spots"
 )
 
-type reportRefs struct {
-	ids, targets []string
-}
+type reportTargets []string
 
-func parseReports(parts []overviewPart) (reportRefs, error) {
-	var refs reportRefs
+func parseReports(parts []overviewPart) (reportTargets, error) {
+	var targets reportTargets
+	seen := make(map[string]bool)
 	for _, part := range parts {
 		err := part.each(func(_ int64, fields [][]byte) error {
 			id, target, ok := spotnet.ParseReport(string(fields[1]), string(fields[4]))
-			if ok {
-				refs.ids = append(refs.ids, id)
-				refs.targets = append(refs.targets, target)
+			if ok && !seen[id] {
+				seen[id] = true
+				targets = append(targets, target)
 			}
 			return nil
 		})
 		if err != nil {
-			return reportRefs{}, err
+			return nil, err
 		}
 	}
-	return refs, nil
+	return targets, nil
 }
 
-func (refs reportRefs) insert(ctx context.Context, tx *sql.Tx, stats *batchStats) error {
-	if len(refs.ids) == 0 {
+func (targets reportTargets) increment(ctx context.Context, tx *sql.Tx, stats *batchStats) error {
+	if len(targets) == 0 {
 		return nil
 	}
-	if err := spots.LockMessages(ctx, tx, refs.targets); err != nil {
+	if err := spots.LockMessages(ctx, tx, targets); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO spot_report_refs (report_hash, target_message_id)
-		SELECT sha256(convert_to(id, 'UTF8')), target FROM unnest($1::text[], $2::text[]) AS refs(id, target)
-		ON CONFLICT (report_hash) DO NOTHING`, refs.ids, refs.targets)
-	if err != nil {
-		return err
-	}
-	stats.added, err = result.RowsAffected()
-	return err
+	return tx.QueryRowContext(ctx, `WITH updated AS (
+		UPDATE spots SET report_count = spots.report_count + counts.total
+		FROM (SELECT target, count(*) AS total FROM unnest($1::text[]) AS refs(target) GROUP BY target) AS counts
+		WHERE spots.message_id = counts.target
+		RETURNING counts.total
+	) SELECT coalesce(sum(total), 0)::bigint FROM updated`, []string(targets)).Scan(&stats.added)
 }

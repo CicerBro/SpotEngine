@@ -24,4 +24,5 @@ var All = []db.Migration{
 	{Name: "2026_12_31_124200_add_external_id_to_users", Run: addExternalIDToUsers},
 	{Name: "2026_12_31_131400_tune_spots_autovacuum", Run: tuneSpotsAutovacuum},
 	{Name: "2026_12_31_154500_create_spot_report_refs", Run: createSpotReportRefs},
+	{Name: "2026_12_31_160700_move_report_counts_to_spots", Run: moveReportCountsToSpots},
 }

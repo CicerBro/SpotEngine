@@ -35,7 +35,7 @@ Enrichment runs separately from the scan. SpotEngine fetched descriptions, image
 
 ## Install with Docker Compose
 
-Run these commands from the repository root. Compose pulls the SpotEngine image from GitHub Container Registry and starts PostgreSQL 19. The web server, scheduler and queue worker share the same image. To pin a version, set `RELEASE` in `.env` to a published tag such as `c481df3`. The default is `latest`.
+Run these commands from the repository root. Compose pulls the SpotEngine image from GitHub Container Registry and starts PostgreSQL 19. The web server, scheduler and queue worker share the same image. To pin a version, set `RELEASE` in `.env` to a published commit tag. The default is `latest`.
 
 If the package is private, sign in with `docker login ghcr.io` using an account with read access before pulling the image.
 
@@ -190,6 +190,8 @@ zfs list -o name,mounted,mountpoint rpool/spotengine
 Once mounted, set `POSTGRES_DATA=/var/lib/spotengine/postgres` in `.env` before the first database start. **Changing this path does not migrate an existing database.**
 
 ### Updating
+
+When upgrading from a release that uses `spot_report_refs`, stop the old HTTP service, scheduler and queue worker after pulling the image and before running `./spot migrate`. The migration verifies the counts for existing spots before dropping the references. The previous application cannot serve the catalog after that change. Skip `queue:restart` if the worker is stopped.
 
 If you pinned a version, update `RELEASE` in `.env` first. Leave PostgreSQL running. Pull the shared image, run migrations, then recreate the web server, scheduler and queue worker so all three run the same release.
 

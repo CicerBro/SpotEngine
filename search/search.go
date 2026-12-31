@@ -31,8 +31,6 @@ type Unread struct {
 	After, Now time.Time
 }
 
-const reportCountSQL = `(SELECT count(*) FROM spot_report_refs WHERE target_message_id = spots.message_id) AS report_count`
-
 const unreadSQL = `spot_posted_at > ? AND spot_posted_at <= ?
  AND NOT EXISTS (SELECT 1 FROM spot_reads WHERE user_id = ? AND spot_id = spots.id)`
 
@@ -70,7 +68,7 @@ func Cursor(ctx context.Context, criteria Criteria, unread Unread, page paginati
 	if err != nil {
 		return nil, err
 	}
-	query = listing(query).SelectRaw(reportCountSQL)
+	query = listing(query)
 	if criteria.Unread != nil {
 		query = query.SelectRaw("TRUE AS is_unread")
 	} else {
@@ -143,7 +141,7 @@ func Detail(ctx context.Context, publicID string) (DetailItem, error) {
 		return DetailItem{}, sql.ErrNoRows
 	}
 
-	row, err := listing(visible()).SelectRaw(reportCountSQL).Select(
+	row, err := listing(visible()).Select(
 		"external_identifiers", "description", "website", "poster_key_id", "is_verified", "enrichment_state",
 	).WhereEq("public_id", publicID).First[detailRow](ctx)
 	if err != nil {
@@ -194,7 +192,7 @@ func visible() *db.Query {
 }
 
 func listing(query *db.Query) *db.Query {
-	return query.Select("id", "public_id", "title", "poster", "tag", "spot_posted_at", "size", "category_code", "subcategories").
+	return query.Select("id", "public_id", "title", "poster", "tag", "spot_posted_at", "size", "report_count", "category_code", "subcategories").
 		SelectRaw("(enrichment_state <> 'enriched' OR nzb_segments <> '[]'::jsonb) AS has_nzb")
 }
 

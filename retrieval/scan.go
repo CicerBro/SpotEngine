@@ -117,7 +117,7 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 		}
 		var headErr error
 		var items []scanItem
-		var reports reportRefs
+		var reports reportTargets
 		if options.Reports {
 			reports, err = parseReports(current.parts)
 		} else {
@@ -606,11 +606,11 @@ func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanI
 	return items, err
 }
 
-func (run *commandRun) writeScan(ctx context.Context, items []scanItem, reports reportRefs, state *checkpoint) (batchStats, error) {
+func (run *commandRun) writeScan(ctx context.Context, items []scanItem, reports reportTargets, state *checkpoint) (batchStats, error) {
 	var stats batchStats
 	err := run.transaction(ctx, func(tx *sql.Tx) error {
 		if run.command == usenet.Reports {
-			if err := reports.insert(ctx, tx, &stats); err != nil {
+			if err := reports.increment(ctx, tx, &stats); err != nil {
 				return err
 			}
 		} else if err := writeScanItems(ctx, tx, items, &stats); err != nil {

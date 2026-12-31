@@ -167,6 +167,9 @@ func (s *Service) Retrieve(ctx context.Context, options RetrieveOptions) (Summar
 	}
 	command, name := usenet.Retrieve, "retrieve"
 	if options.Reports {
+		if options.ResetBackfill {
+			return Summary{}, errors.New("resetting report history would count reports twice")
+		}
 		if options.ReplayModeration {
 			return Summary{}, errors.New("reports cannot be combined with moderation replay")
 		}

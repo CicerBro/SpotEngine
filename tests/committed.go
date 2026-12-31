@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 // Committed runs migrations in a disposable database for commands that own
 // their PostgreSQL session and commit outside RefreshDatabase's transaction.
 func Committed(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+	return CommittedBefore(t, "", with...)
+}
+
+// CommittedBefore leaves the named migration pending so a test can seed the old schema.
+func CommittedBefore(t testing.TB, before string, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
 	base := New(t)
 	ctx := base.Context()
@@ -46,6 +53,13 @@ func Committed(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 	options := bootstrap.Options()
 	client := laraveltest.New(t, options, testOptions(with)...)
 	migrator := db.Migrator{DB: db.From(client.Context()), Migrations: options.Migrations}
+	if before != "" {
+		index := slices.IndexFunc(options.Migrations, func(m db.Migration) bool { return m.Name == before })
+		if index < 0 {
+			t.Fatalf("unknown migration %q", before)
+		}
+		migrator.Migrations = options.Migrations[:index]
+	}
 	if _, err := migrator.Migrate(client.Context()); err != nil {
 		t.Fatal(err)
 	}
