@@ -99,6 +99,31 @@ Add `--limit=100000` to scan up to 100,000 article numbers at a time. Each run r
 
 The [administration guide](DOCUMENTATION.md) covers retrieval, enrichment, batch sizes, retention and moderation.
 
+### Command shortcuts
+
+Run the executable [`spot`](spot) beside `compose.yml` with the `http` service running.
+
+```sh
+./spot retrieve
+./spot backfill --limit=100000 -v
+```
+
+`backfill` resumes the parallel overview scan. Omit `--limit` to scan all remaining history. The scheduler fetches full headers in the background. Use `-v` to see worker counts and timings.
+
+The optional sync commands require a Laravel application with the SpotEngine integration. Set `SPOT_SYNC_DIR` to that project's directory. To run PHP inside its running Compose service, also set `SPOT_SYNC_SERVICE` to the service name.
+
+```sh
+export SPOT_SYNC_DIR=/path/to/source-application
+./spot user-sync --dry-run
+./spot user-sync --limit=100
+./spot media-sync --dry-run
+./spot media-sync
+```
+
+`user-sync` queues provisioning for eligible members. Use `--after-id=N` with the last ID printed to resume, or run `./spot user-sync` for all eligible members. New accounts get **new API keys**. To keep Spotweb keys, import and link verified accounts before provisioning. Already linked accounts keep their keys. Check the source application's queue for completion.
+
+`media-sync` runs `spotengine:sync-metadata`. It mirrors movies, TV shows and aliases, including removal of stale entries. Its dry run reads only the source catalog.
+
 ## Newznab API
 
 Open **Profile → Manage Newznab API key**, confirm your password and copy your key. In your client, add a **Newznab** indexer using your SpotEngine base URL, the API path `/api` and your personal key. If the client runs in another container, use an address it can reach. Its `localhost` points to the client itself.

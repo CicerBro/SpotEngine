@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: ./spot <command> [options]
+
+  retrieve [options]                 Fetch new spots
+  backfill [options]                 Resume parallel overview retrieval
+  user-sync [--dry-run] [--limit=N] [--after-id=N]
+                                     Queue eligible members for provisioning
+  media-sync [--dry-run]             Mirror movies, TV shows and aliases
+
+Retrieval runs in the SpotEngine http container. Try --limit=100000 -v.
+Set SPOT_SYNC_DIR to the source Laravel project directory.
+Set SPOT_SYNC_SERVICE to run PHP in that project's Compose service instead.
+New members get new SpotEngine API keys. Media sync removes stale metadata.
+HELP
+}
+
+die() {
+    echo "spot: $*" >&2
+    exit 2
+}
+
+compose_exec() {
+    local -a docker_cmd=(docker)
+    if [[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} && -S /var/run/docker.sock && ! -w /var/run/docker.sock ]]; then
+        docker_cmd=(sudo docker)
+    fi
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        set -- -T "$@"
+    fi
+    exec "${docker_cmd[@]}" compose exec "$@"
+}
+
+sync_php() {
+    local dir=${SPOT_SYNC_DIR:-}
+    [[ -n "$dir" && -f "$dir/artisan" ]] || die "Set SPOT_SYNC_DIR to the source Laravel project directory."
+    cd "$dir"
+    if [[ -n ${SPOT_SYNC_SERVICE:-} ]]; then
+        compose_exec "$SPOT_SYNC_SERVICE" php "$@"
+    fi
+    exec php "$@"
+}
+
+command_name=${1:-help}
+if (( $# )); then shift; fi
+case "$command_name" in
+    help|-h|--help) usage ;;
+    retrieve|backfill)
+        cd "$(dirname "$0")"
+        if [[ $command_name == backfill ]]; then
+            set -- --backfill --initial-scan "$@"
+        fi
+        compose_exec http ./app spot:retrieve "$@"
+        ;;
+    media-sync)
+        sync_php artisan spotengine:sync-metadata "$@"
+        ;;
+    user-sync)
+        dry_run=0
+        limit=0
+        after_id=0
+        for arg in "$@"; do
+            case "$arg" in
+                -h|--help) usage; exit 0 ;;
+                --dry-run) dry_run=1 ;;
+                --limit=*|--after-id=*)
+                    value=${arg#*=}
+                    [[ $value =~ ^[1-9][0-9]{0,17}$ ]] || die "Expected a positive integer in $arg"
+                    if [[ $arg == --limit=* ]]; then limit=$value; else after_id=$value; fi
+                    ;;
+                *) die "Unknown user-sync option: $arg" ;;
+            esac
+        done
+
+        sync_php -- "$dry_run" "$limit" "$after_id" <<'PHP'
+<?php
+use App\Enums\UserRole;
+use App\Jobs\SyncSpotEngineUserAccess;
+use App\Models\User;
+use App\Services\SpotEngineClient;
+use Illuminate\Contracts\Console\Kernel;
+
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+[, $dryRun, $limit, $afterId] = array_map('intval', $argv);
+$app->make(Kernel::class)->bootstrap();
+
+// Laravel's console exception handler can return success outside Artisan.
+set_exception_handler(function (Throwable $error) use (&$afterId) {
+    error_log("User sync failed after ID $afterId. Check the source application logs.");
+    report($error);
+    exit(1);
+});
+if (!SpotEngineClient::enabled()) {
+    error_log('SpotEngine provisioning is disabled in the source application.');
+    exit(1);
+}
+$driver = config('queue.connections.'.config('queue.default').'.driver');
+if (!$dryRun && in_array($driver, ['sync', 'null', 'deferred', 'background'], true)) {
+    error_log('Configure an asynchronous queue in the source application before syncing members.');
+    exit(1);
+}
+
+$members = User::query()->useWritePdo()
+    ->select(['id', 'roles_id'])
+    ->whereIn('roles_id', [UserRole::Admin, UserRole::Friend, UserRole::Elite])
+    ->where('id', '>', $afterId)
+    ->lazyById(200);
+
+$count = 0;
+foreach ($members as $member) {
+    if (!$member->canAccessSpotEngine()) {
+        continue;
+    }
+    if (!$dryRun) {
+        SyncSpotEngineUserAccess::dispatch($member->id, createIfMissing: true);
+    }
+    $afterId = $member->id;
+    $count++;
+    if ($count === $limit) {
+        break;
+    }
+}
+printf("%s %d members. Last ID: %d\n", $dryRun ? 'Would queue' : 'Queued', $count, $afterId);
+PHP
+        ;;
+    *) usage >&2; die "Unknown command: $command_name" ;;
+esac
