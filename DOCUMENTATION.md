@@ -3,6 +3,7 @@
 For installation and the first scan, see the [README](README.md#install-with-docker-compose).
 
 - [Spot retrieval](#spot-retrieval)
+  - [Spam reports](#spam-reports)
 - [Admin settings](#admin-settings)
 - [Account provisioning](#account-provisioning)
 - [Legacy signatures and moderation](#legacy-signatures-and-moderation)
@@ -20,6 +21,18 @@ docker compose exec http ./app spot:retrieve --backfill --initial-scan --limit=1
 ```
 
 Keep `--initial-scan` for a fast overview scan. Omit it to fetch full headers during retrieval. If you want to fill in missing details immediately, run `docker compose exec http ./app spot:enrich`.
+
+### Spam reports
+
+The scheduler runs `spot:retrieve-reports --limit=100000` every 15 minutes. It checks for new reports first, then works backward through the history available from your provider. To finish the backfill immediately, run the command without a limit.
+
+```sh
+docker compose exec http ./app spot:retrieve-reports
+```
+
+The spot group (`NNTP_GROUP=free.pt`) and report group (`NNTP_REPORT_GROUP=free.willey`) must be different. Each has its own checkpoints. Use `--backfill` to scan only older reports or `--reset-backfill` to rescan from the original boundary. In **Admin**, the **Added** column for a reports run counts newly recorded reports.
+
+SpotEngine reads `REPORT <message-id> title` subjects from NNTP overviews. It keeps only a fingerprint of each report's message ID and the target spot's message ID. Repeated articles count once, and reports are visible even when the spot arrives later. A flag beside a catalog title shows a positive count. Spot details always show the count. Reports alone never remove a spot.
 
 ### Enrichment
 

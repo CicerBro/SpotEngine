@@ -116,7 +116,13 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 			batch = startNext()
 		}
 		var headErr error
-		items, err := parseOverview(s.parser(ctx), current.parts, window)
+		var items []scanItem
+		var reports reportRefs
+		if options.Reports {
+			reports, err = parseReports(current.parts)
+		} else {
+			items, err = parseOverview(s.parser(ctx), current.parts, window)
+		}
 		if err != nil {
 			return fmt.Errorf("parse overview range %d-%d: %w", window.first, window.last, err)
 		}
@@ -125,7 +131,7 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 			if err != nil {
 				return fmt.Errorf("select replay targets: %w", err)
 			}
-		} else {
+		} else if !options.Reports {
 			items = slices.DeleteFunc(items, func(item scanItem) bool { return item.result.Reason == spots.ReasonInvalidProof })
 			current.timing.HeadRequests, headErr, err = s.prepareScanItems(ctx, run, primary, window, items)
 			if err != nil {
@@ -141,7 +147,7 @@ func (s *Service) retrieve(ctx context.Context, run *commandRun, options Retriev
 			}
 		}
 		writeStarted := date.Now(ctx)
-		stats, err := run.writeScan(ctx, items, checkpointToSave)
+		stats, err := run.writeScan(ctx, items, reports, checkpointToSave)
 		if err != nil {
 			return fmt.Errorf("commit overview range %d-%d: %w", window.first, window.last, err)
 		}
@@ -180,7 +186,7 @@ func (s *Service) startScan(ctx context.Context, run *commandRun, state checkpoi
 	go func() {
 		defer close(b.done)
 		started := date.Now(ctx)
-		b.primary, b.planErr = s.providers.BeginBatch(ctx, usenet.Retrieve, run.provider, run.group)
+		b.primary, b.planErr = s.providers.BeginBatch(ctx, run.command, run.provider, run.group)
 		if b.planErr == nil {
 			b.planErr = b.plan(ctx, run, processed, options)
 		}
@@ -217,6 +223,9 @@ func (b *scanBatch) plan(ctx context.Context, run *commandRun, processed int64, 
 	if state.boundary == 0 {
 		state.boundary = group.Last
 		state.floor = group.Last - min(config.InitialArticles-1, group.Last-group.First)
+		if options.Reports {
+			state.floor = 1
+		}
 		state.forward = group.Last
 		state.backfill = group.Last
 		state.upstream = group.Last
@@ -370,7 +379,8 @@ func (run *commandRun) reportProgress(state checkpoint, low, passHigh int64, win
 func (state checkpoint) next(group nntp.Group, passHigh, width int64, options RetrieveOptions) (scanRange, error) {
 	manualBackfill := options.manualBackfill()
 	recentBackfill := state.backfill >= state.floor && state.backfill >= group.First
-	if manualBackfill || recentBackfill {
+	// Keep new reports current while the scheduler works through older history.
+	if manualBackfill || recentBackfill && (!options.Reports || state.forward >= passHigh) {
 		if state.backfill < group.First {
 			return scanRange{}, nil
 		}
@@ -546,27 +556,36 @@ func replayItems(ctx context.Context, q spots.Queryer, items []scanItem) ([]scan
 	return replay, nil
 }
 
-func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanItem, error) {
+func (part overviewPart) each(visit func(number int64, fields [][]byte) error) error {
 	articles := make(map[int64]bool, len(part.lines))
 	for _, line := range part.lines {
 		fields := bytes.SplitN(line, []byte{'\t'}, 9)
 		if len(fields) < 8 {
-			return nil, errors.New("malformed XOVER row")
+			return errors.New("malformed XOVER row")
 		}
 		number, err := strconv.ParseInt(string(fields[0]), 10, 64)
 		if err != nil || number < part.first || number > part.last || articles[number] {
-			return nil, errors.New("unexpected XOVER article number")
+			return errors.New("unexpected XOVER article number")
 		}
 		articles[number] = true
+		if err := visit(number, fields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanItem, error) {
+	err := part.each(func(number int64, fields [][]byte) error {
 		parsed, err := parser.ParseOverview(string(fields[1]), string(fields[2]), string(fields[3]), string(fields[4]))
 		var result spots.Result
 		switch {
 		case errors.Is(err, spotnet.ErrInvalidProof):
 			result.Reason = spots.ReasonInvalidProof
 		case errors.Is(err, spotnet.ErrNotSpot), errors.Is(err, spotnet.ErrInvalidMessageID):
-			continue
+			return nil
 		case err != nil:
-			return nil, err
+			return err
 		}
 		if command := parsed.Moderation; command != nil {
 			items = append(items, scanItem{number: number, moderation: &spots.Moderation{
@@ -574,7 +593,7 @@ func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanI
 				SignerID: command.SignerID, SignerFingerprint: command.SignerFingerprint,
 				CommandAt: command.PostedAt, Verified: true, TrustedGlobal: command.GlobalModerator,
 			}})
-			continue
+			return nil
 		}
 		value := parsed.Spot
 		items = append(items, scanItem{number: number, result: result, source: spots.Spot{
@@ -582,25 +601,19 @@ func (part overviewPart) parse(parser spotnet.Parser, items []scanItem) ([]scanI
 			MessageID:        value.MessageID, PostedAt: value.PostedAt, Title: value.Title, Poster: value.Poster,
 			Tag: value.Tag, Size: value.FileSize, CategoryCode: value.CategoryCode, Subcategories: value.Subcategories,
 		}})
-	}
-	return items, nil
+		return nil
+	})
+	return items, err
 }
 
-func (run *commandRun) writeScan(ctx context.Context, items []scanItem, state *checkpoint) (batchStats, error) {
+func (run *commandRun) writeScan(ctx context.Context, items []scanItem, reports reportRefs, state *checkpoint) (batchStats, error) {
 	var stats batchStats
 	err := run.transaction(ctx, func(tx *sql.Tx) error {
-		ids := make([]string, 0, len(items))
-		for _, item := range items {
-			if item.moderation != nil {
-				ids = append(ids, item.moderation.TargetMessageID)
-			} else {
-				ids = append(ids, item.source.MessageID)
+		if run.command == usenet.Reports {
+			if err := reports.insert(ctx, tx, &stats); err != nil {
+				return err
 			}
-		}
-		if err := spots.LockMessages(ctx, tx, ids); err != nil {
-			return err
-		}
-		if err := writeScanItems(ctx, tx, items, &stats); err != nil {
+		} else if err := writeScanItems(ctx, tx, items, &stats); err != nil {
 			return err
 		}
 		if state != nil {
@@ -614,6 +627,18 @@ func (run *commandRun) writeScan(ctx context.Context, items []scanItem, state *c
 }
 
 func writeScanItems(ctx context.Context, tx *sql.Tx, items []scanItem, stats *batchStats) error {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.moderation != nil {
+			ids = append(ids, item.moderation.TargetMessageID)
+		} else {
+			ids = append(ids, item.source.MessageID)
+		}
+	}
+	if err := spots.LockMessages(ctx, tx, ids); err != nil {
+		return err
+	}
+
 	// Flush in scan order before each moderation command or existing row.
 	sources := make([]spots.Spot, 0, len(items))
 	for len(items) > 0 {

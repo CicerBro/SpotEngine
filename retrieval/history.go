@@ -12,9 +12,11 @@ import (
 
 	"app/spots"
 	"app/support/settings"
+	"app/support/usenet"
 )
 
 type commandRun struct {
+	command  usenet.Command
 	config   Config
 	conn     *sql.Conn
 	id       int64

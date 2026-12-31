@@ -432,6 +432,13 @@ func TestWebReserveAndBackgroundHandoffAcrossManagers(t *testing.T) {
 		return slices.Equal(shares, []int{5, 5, 6}) && server.active.Load() <= 20
 	})
 	t.Logf("three-command steady state held %d NNTP sockets and %d PostgreSQL sessions", server.active.Load(), db.Stats().InUse)
+
+	fourth := providerTestManager(t, db, server, 20, 4)
+	reports := providerTestSession(t, fourth, Reports)
+	headers := providerTestBatch(t, fourth, reports.Context(), Reports, "test.group")
+	if headers.Size() != 4 {
+		t.Fatalf("joining report retrieval gets %d slots, want 4", headers.Size())
+	}
 }
 
 func TestProviderQuotaRetriesAreBounded(t *testing.T) {

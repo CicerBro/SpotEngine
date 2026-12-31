@@ -134,7 +134,7 @@ const providerProgressSQL = `
 	WITH providers AS (
 	    SELECT provider, newsgroup FROM usenet_states
 	    UNION
-	    SELECT provider, newsgroup FROM retrieval_runs WHERE command = 'retrieve' AND provider <> '' AND newsgroup <> ''
+	    SELECT provider, newsgroup FROM retrieval_runs WHERE command IN ('retrieve', 'reports') AND provider <> '' AND newsgroup <> ''
 	)
 	SELECT providers.provider, providers.newsgroup,
 	       CASE WHEN states.upstream_article > 0 THEN greatest(states.upstream_article - states.forward_article, 0) ELSE last_lag.lag END AS lag,
@@ -143,17 +143,17 @@ const providerProgressSQL = `
 	LEFT JOIN usenet_states AS states USING (provider, newsgroup)
 	LEFT JOIN LATERAL (
 	    SELECT finished_at AS last_success FROM retrieval_runs AS run
-	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command = 'retrieve' AND outcome = 'success'
+	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command IN ('retrieve', 'reports') AND outcome = 'success'
 	    ORDER BY finished_at DESC, id DESC LIMIT 1
 	) AS success ON true
 	LEFT JOIN LATERAL (
 	    SELECT outcome, finished_at FROM retrieval_runs AS run
-	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command = 'retrieve' AND finished_at IS NOT NULL
+	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command IN ('retrieve', 'reports') AND finished_at IS NOT NULL
 	    ORDER BY finished_at DESC, id DESC LIMIT 1
 	) AS latest ON true
 	LEFT JOIN LATERAL (
 	    SELECT lag FROM retrieval_runs AS run
-	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command = 'retrieve' AND finished_at IS NOT NULL AND lag IS NOT NULL
+	    WHERE run.provider = providers.provider AND run.newsgroup = providers.newsgroup AND command IN ('retrieve', 'reports') AND finished_at IS NOT NULL AND lag IS NOT NULL
 	    ORDER BY finished_at DESC, id DESC LIMIT 1
 	) AS last_lag ON true
 	ORDER BY providers.provider, providers.newsgroup`

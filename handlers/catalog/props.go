@@ -16,6 +16,7 @@ type spotRow struct {
 	Tag           string    `json:"tag"`
 	PostedAt      time.Time `json:"posted_at"`
 	Size          int64     `json:"size"`
+	ReportCount   int64     `json:"report_count"`
 	CategoryCode  string    `json:"category_code"`
 	CategoryLabel string    `json:"category_label"`
 	BadgeLabel    string    `json:"badge_label"`
@@ -43,7 +44,7 @@ func makeSpotRow(item search.Item) spotRow {
 	path := "/spots/" + item.PublicID
 	row := spotRow{
 		ID: item.PublicID, Title: item.Title, Poster: item.Poster, Tag: item.Tag, PostedAt: item.PostedAt,
-		Size: item.Size, CategoryCode: item.CategoryCode, CategoryLabel: item.CategoryCode,
+		Size: item.Size, ReportCount: item.ReportCount, CategoryCode: item.CategoryCode, CategoryLabel: item.CategoryCode,
 		Subcategories: item.Subcategories, HasNZB: item.HasNZB, IsUnread: item.IsUnread,
 		DetailURL: path, PreviewURL: path + "/image",
 	}

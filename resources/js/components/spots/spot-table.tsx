@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { Download, SearchX } from 'lucide-react';
+import { Download, Flag, SearchX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDateTime } from '@/components/date-time';
 import { formatAge, formatSize, rememberCatalogVisit, type SpotRow } from './catalog';
@@ -138,6 +138,15 @@ export function SpotTable({
                                 >
                                     {spot.is_unread && <span className="sr-only">Unread: </span>}
                                     <span className="spot-title-text">{spot.title}</span>
+                                    {spot.report_count > 0 && (
+                                        <span className="status-pill is-danger shrink-0" title="Spam reports">
+                                            <Flag size={12} aria-hidden="true" />
+                                            {spot.report_count}
+                                            <span className="sr-only">
+                                                {spot.report_count === 1 ? ' spam report' : ' spam reports'}
+                                            </span>
+                                        </span>
+                                    )}
                                 </Link>
                             </td>
                             <td className="spot-cell-genre" role="cell" title={spot.genre_label}>

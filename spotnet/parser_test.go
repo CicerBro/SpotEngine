@@ -244,3 +244,28 @@ func headLines(lines ...string) [][]byte {
 	}
 	return out
 }
+
+func TestParseReport(t *testing.T) {
+	for _, subject := range []string{
+		"REPORT <Spot-1@example.test> The original title",
+		"report   <Spot-1@example.test> Title",
+		"=?UTF-8?Q?REPORT_=3CSpot-1@example.test=3E_Title?=",
+	} {
+		id, target, ok := ParseReport(subject, "<Report@example.test>")
+		if !ok || id != "Report@example.test" || target != "Spot-1@example.test" {
+			t.Errorf("ParseReport(%q) = %q, %q, %t", subject, id, target, ok)
+		}
+	}
+	for _, subject := range []string{
+		"Re: REPORT <spot@example.test> Title", "DISPOSE <spot@example.test> Title",
+		"REPORT <invalid> Title", "REPORT spot@example.test Title", "REPORT <spot@example.test>",
+		"REPORT <self@example.test> Title", "REPORT <spot@example.test> Title\r\nInjected",
+	} {
+		if _, _, ok := ParseReport(subject, "self@example.test"); ok {
+			t.Errorf("accepted %q", subject)
+		}
+	}
+	if _, _, ok := ParseReport("REPORT <spot@example.test> Title", "<invalid>"); ok {
+		t.Error("accepted invalid report message ID")
+	}
+}

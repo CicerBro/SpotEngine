@@ -193,7 +193,7 @@ func (b *Batch) selectGroup(size int) error {
 				samples <- groupSample{err: err}
 				return
 			}
-			if b.command == Retrieve && s.group.Name == b.group.Name && s.group.Count > 0 && time.Since(s.groupAt) < groupRefreshInterval {
+			if (b.command == Retrieve || b.command == Reports) && s.group.Name == b.group.Name && s.group.Count > 0 && time.Since(s.groupAt) < groupRefreshInterval {
 				samples <- groupSample{socket: s, group: s.group}
 				return
 			}

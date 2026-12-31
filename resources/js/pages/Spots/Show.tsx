@@ -90,6 +90,10 @@ export default function SpotShow({ spot }: Props) {
                             <dd>{formatSize(spot.size)}</dd>
                         </div>
                         <div>
+                            <dt>Spam reports</dt>
+                            <dd>{spot.report_count}</dd>
+                        </div>
+                        <div>
                             <dt>Poster</dt>
                             <dd>
                                 {spot.poster ? (

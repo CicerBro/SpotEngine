@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,6 +94,7 @@ type Summary struct {
 }
 
 type RetrieveOptions struct {
+	Reports          bool
 	BatchSize        int
 	InitialScan      bool
 	Backfill         bool
@@ -163,7 +165,15 @@ func (s *Service) Retrieve(ctx context.Context, options RetrieveOptions) (Summar
 	if options.Limit < 0 {
 		return Summary{}, errors.New("retrieval limit must be positive")
 	}
-	return s.run(ctx, usenet.Retrieve, "retrieve", func(ctx context.Context, run *commandRun) error {
+	command, name := usenet.Retrieve, "retrieve"
+	if options.Reports {
+		if options.ReplayModeration {
+			return Summary{}, errors.New("reports cannot be combined with moderation replay")
+		}
+		command, name = usenet.Reports, "reports"
+		options.InitialScan = true
+	}
+	return s.run(ctx, command, name, func(ctx context.Context, run *commandRun) error {
 		return s.retrieve(ctx, run, options)
 	})
 }
@@ -185,6 +195,12 @@ func (s *Service) run(ctx context.Context, command usenet.Command, name string, 
 		return summary, errors.New("NNTP primary provider is not configured")
 	}
 	group := s.providers.Group()
+	if command == usenet.Reports {
+		if strings.EqualFold(s.providers.ReportGroup(), group) {
+			return summary, errors.New("NNTP report and spot groups must be different")
+		}
+		group = s.providers.ReportGroup()
+	}
 	if command == usenet.Retrieve && group == "" {
 		return summary, errors.New("NNTP spots group is not configured")
 	}
@@ -203,7 +219,7 @@ func (s *Service) run(ctx context.Context, command usenet.Command, name string, 
 	defer func() { err = errors.Join(err, session.Close()) }()
 
 	runCtx := session.Context()
-	run := &commandRun{conn: session.Conn(), provider: s.providers.Primary(), group: group, config: s.config}
+	run := &commandRun{command: command, conn: session.Conn(), provider: s.providers.Primary(), group: group, config: s.config}
 	run.config.BatchSize = settings.Or(overrides.BatchSize, s.config.BatchSize)
 	run.config.OverviewBatchSize = settings.Or(overrides.OverviewBatchSize, s.config.OverviewBatchSize)
 	run.config.EnrichLimit = settings.Or(overrides.EnrichLimit, s.config.EnrichLimit)

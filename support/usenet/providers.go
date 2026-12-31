@@ -19,6 +19,8 @@ const (
 	Retrieve
 	Enrich
 	Precache
+	Reports
+	lastCommand = Reports
 )
 
 var (
@@ -46,17 +48,19 @@ type Config struct {
 	Primary        Provider
 	Fallback       Provider
 	Group          string
+	ReportGroup    string
 	Connections    int
 	WebConnections int
 	CapacityWait   time.Duration
 }
 
 type Manager struct {
-	db       *sql.DB
-	primary  *endpoint
-	fallback *endpoint
-	group    string
-	wait     time.Duration
+	db          *sql.DB
+	primary     *endpoint
+	fallback    *endpoint
+	group       string
+	reportGroup string
+	wait        time.Duration
 }
 
 type endpoint struct {
@@ -78,10 +82,13 @@ func New(db *sql.DB, config Config) *Manager {
 	if config.Group == "" {
 		config.Group = "free.pt"
 	}
+	if config.ReportGroup == "" {
+		config.ReportGroup = "free.willey"
+	}
 	if config.CapacityWait <= 0 {
 		config.CapacityWait = defaultWait
 	}
-	manager := &Manager{db: db, group: config.Group, wait: config.CapacityWait}
+	manager := &Manager{db: db, group: config.Group, reportGroup: config.ReportGroup, wait: config.CapacityWait}
 	manager.primary = manager.newEndpoint(config.Primary, "primary", config)
 	manager.fallback = manager.newEndpoint(config.Fallback, "fallback", config)
 	if manager.primary != nil && manager.fallback != nil && manager.primary.lockID == manager.fallback.lockID {
@@ -130,6 +137,8 @@ func (m *Manager) Fallback() string {
 }
 
 func (m *Manager) Group() string { return m.group }
+
+func (m *Manager) ReportGroup() string { return m.reportGroup }
 
 func (m *Manager) Close() {
 	if m.primary != nil {

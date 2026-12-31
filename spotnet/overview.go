@@ -259,3 +259,24 @@ func (p Parser) now() time.Time {
 	}
 	return time.Now().UTC().Truncate(time.Second)
 }
+
+// ParseReport reads "REPORT <spot-message-id> title" from a report overview.
+func ParseReport(subject, messageID string) (report, target string, ok bool) {
+	if len(subject) > defaultHeaderBytes || strings.ContainsAny(subject, "\r\n") {
+		return "", "", false
+	}
+	fields := strings.Fields(headerText(subject))
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "REPORT") ||
+		!strings.HasPrefix(fields[1], "<") || !strings.HasSuffix(fields[1], ">") {
+		return "", "", false
+	}
+	report, err := NormalizeMessageID(messageID)
+	if err != nil {
+		return "", "", false
+	}
+	target, err = NormalizeMessageID(fields[1])
+	if err != nil || target == report {
+		return "", "", false
+	}
+	return report, target, true
+}

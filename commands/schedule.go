@@ -12,6 +12,7 @@ import (
 
 func Schedule(_ context.Context, s *schedule.Schedule) {
 	s.Command("spot:retrieve").EveryFifteenMinutes().WithoutOverlappingFor(time.Hour)
+	s.Command("spot:retrieve-reports --limit=100000").EveryFifteenMinutes().WithoutOverlappingFor(time.Hour)
 	s.Command("spot:enrich --scheduled").EveryFiveMinutes().WithoutOverlappingFor(30 * time.Minute)
 	s.Command("spot:prune-cache").Daily().WithoutOverlappingFor(2 * time.Hour)
 	s.Command("spot:prune-download-history").Daily().WithoutOverlappingFor(2 * time.Hour)

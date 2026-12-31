@@ -29,7 +29,7 @@ type Session struct {
 }
 
 func (m *Manager) AcquireCommand(ctx context.Context, command Command) (*Session, error) {
-	if command < Retrieve || command > Precache {
+	if command < Retrieve || command > lastCommand {
 		return nil, fmt.Errorf("invalid NNTP command: %d", command)
 	}
 	if m.db == nil {
@@ -217,7 +217,7 @@ func (p *commandPool) refresh(ctx context.Context) error {
 	}
 	rows, err := e.manager.db.QueryContext(ctx, `SELECT objid::bigint,
 		floor(extract(epoch FROM statement_timestamp()) / 2)::bigint `+advisoryLocks+
-		" AND objid::bigint BETWEEN 1 AND 3 AND mode = 'ExclusiveLock'", uint32(e.lockID))
+		" AND objid::bigint BETWEEN $2 AND $3 AND mode = 'ExclusiveLock'", uint32(e.lockID), Retrieve, lastCommand)
 	if err != nil {
 		return fmt.Errorf("read active NNTP commands: %w", err)
 	}
@@ -259,7 +259,7 @@ func (p *commandPool) refresh(ctx context.Context) error {
 
 func backgroundShare(slots int, active uint8, command Command, rotation int64) int {
 	count, index := 0, -1
-	for candidate := Retrieve; candidate <= Precache; candidate++ {
+	for candidate := Retrieve; candidate <= lastCommand; candidate++ {
 		if active&(1<<candidate) != 0 {
 			if candidate == command {
 				index = count

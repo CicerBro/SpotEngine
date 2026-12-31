@@ -5,6 +5,7 @@ export interface SpotRow {
     tag: string;
     posted_at: string;
     size: number;
+    report_count: number;
     category_code: string;
     category_label: string;
     badge_label: string;

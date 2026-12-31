@@ -44,7 +44,8 @@ func New(env *config.Env, app *laravel.App) Services {
 	manager := usenet.New(db.From(ctx).Pool(), usenet.Config{
 		Primary:        provider(env, "NNTP_"),
 		Fallback:       provider(env, "NNTP_FALLBACK_"),
-		Group:          env.String("NNTP_GROUP", "free.pt"),
+		Group:          env.String("NNTP_GROUP"),
+		ReportGroup:    env.String("NNTP_REPORT_GROUP"),
 		Connections:    env.Int("NNTP_CONNECTIONS", 20),
 		WebConnections: env.Int("NNTP_WEB_CONNECTIONS", 4),
 	})

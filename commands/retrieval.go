@@ -27,18 +27,44 @@ func (*Retrieve) Name() string        { return "spot:retrieve" }
 func (*Retrieve) Description() string { return "Retrieve new spots or backfill older Usenet articles" }
 
 func (command *Retrieve) Flags(flags *flag.FlagSet) {
-	batchSizeFlag(flags, &command.options.BatchSize)
+	scanFlags(flags, &command.options)
 	flags.BoolVar(&command.options.ReplayModeration, "replay-moderation", false, "Replay moderation from previously scanned articles without moving checkpoints")
 	flags.BoolVar(&command.options.InitialScan, "initial-scan", false, "Store overviews and defer HEAD requests to enrichment")
-	flags.BoolVar(&command.options.Backfill, "backfill", false, "Resume scanning older articles")
-	flags.BoolVar(&command.options.ResetBackfill, "reset-backfill", false, "Restart backfill from the initial scan boundary")
-	flags.Int64Var(&command.options.Limit, "limit", 0, "Maximum article numbers to scan this run (0 uses the full available range)")
 }
 
 func (command *Retrieve) Run(ctx context.Context, c *console.Console) error {
+	return runRetrieval(ctx, c, command.options)
+}
+
+type RetrieveReports struct {
+	options retrieval.RetrieveOptions
+}
+
+func (*RetrieveReports) Name() string { return "spot:retrieve-reports" }
+func (*RetrieveReports) Description() string {
+	return "Retrieve new reports and backfill available report history"
+}
+
+func (command *RetrieveReports) Flags(flags *flag.FlagSet) {
+	scanFlags(flags, &command.options)
+}
+
+func (command *RetrieveReports) Run(ctx context.Context, c *console.Console) error {
+	options := command.options
+	options.Reports = true
+	return runRetrieval(ctx, c, options)
+}
+
+func scanFlags(flags *flag.FlagSet, options *retrieval.RetrieveOptions) {
+	batchSizeFlag(flags, &options.BatchSize)
+	flags.BoolVar(&options.Backfill, "backfill", false, "Only scan older articles")
+	flags.BoolVar(&options.ResetBackfill, "reset-backfill", false, "Restart backfill from the initial scan boundary")
+	flags.Int64Var(&options.Limit, "limit", 0, "Maximum article numbers to scan this run (0 uses the full available range)")
+}
+
+func runRetrieval(ctx context.Context, c *console.Console, options retrieval.RetrieveOptions) error {
 	c.Info("Checking available article ranges...")
 	display := newBatchDisplay(c, "articles", date.Now(ctx))
-	options := command.options
 	options.Connections = display.connections
 	options.Progress = func(p retrieval.ScanProgress) {
 		detail := fmt.Sprintf("%d left to backfill", p.BackfillRemaining)
@@ -56,7 +82,11 @@ func (command *Retrieve) Run(ctx context.Context, c *console.Console) error {
 	}
 	summary, err := services.From(ctx).Retrieval.Retrieve(ctx, options)
 	display.finish(ctx, "Scan", summary, err)
-	printRetrievalSummary(c, "Retrieval", summary, err)
+	operation := "Retrieval"
+	if options.Reports {
+		operation = "Report retrieval"
+	}
+	printRetrievalSummary(c, operation, summary, err)
 	if summary.BackfillRemaining != nil {
 		c.Infof("History left to backfill: %d article numbers.", *summary.BackfillRemaining)
 	}

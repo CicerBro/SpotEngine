@@ -31,10 +31,13 @@ type Unread struct {
 	After, Now time.Time
 }
 
+const reportCountSQL = `(SELECT count(*) FROM spot_report_refs WHERE target_message_id = spots.message_id) AS report_count`
+
 const unreadSQL = `spot_posted_at > ? AND spot_posted_at <= ?
  AND NOT EXISTS (SELECT 1 FROM spot_reads WHERE user_id = ? AND spot_id = spots.id)`
 
 type Item struct {
+	ReportCount   int64
 	IsUnread      bool
 	PublicID      string
 	Title         string
@@ -67,7 +70,7 @@ func Cursor(ctx context.Context, criteria Criteria, unread Unread, page paginati
 	if err != nil {
 		return nil, err
 	}
-	query = listing(query)
+	query = listing(query).SelectRaw(reportCountSQL)
 	if criteria.Unread != nil {
 		query = query.SelectRaw("TRUE AS is_unread")
 	} else {
@@ -140,7 +143,7 @@ func Detail(ctx context.Context, publicID string) (DetailItem, error) {
 		return DetailItem{}, sql.ErrNoRows
 	}
 
-	row, err := listing(visible()).Select(
+	row, err := listing(visible()).SelectRaw(reportCountSQL).Select(
 		"external_identifiers", "description", "website", "poster_key_id", "is_verified", "enrichment_state",
 	).WhereEq("public_id", publicID).First[detailRow](ctx)
 	if err != nil {
@@ -154,7 +157,8 @@ func Detail(ctx context.Context, publicID string) (DetailItem, error) {
 }
 
 type listingRow struct {
-	IsUnread      bool `db:"is_unread"`
+	ReportCount   int64 `db:"report_count"`
+	IsUnread      bool  `db:"is_unread"`
 	ID            int64
 	PublicID      string `db:"public_id"`
 	Title         string
@@ -170,7 +174,7 @@ type listingRow struct {
 
 func (row listingRow) item() Item {
 	return Item{
-		IsUnread: row.IsUnread, PublicID: row.PublicID, Title: row.Title, Poster: row.Poster, Tag: row.Tag,
+		ReportCount: row.ReportCount, IsUnread: row.IsUnread, PublicID: row.PublicID, Title: row.Title, Poster: row.Poster, Tag: row.Tag,
 		PostedAt: row.PostedAt, Size: row.Size, CategoryCode: row.CategoryCode,
 		Subcategories: row.Subcategories.V, Identifiers: row.Identifiers.V, HasNZB: row.HasNZB,
 	}

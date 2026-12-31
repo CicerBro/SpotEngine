@@ -30,7 +30,7 @@ Enrichment runs separately from the scan. SpotEngine fetched descriptions, image
 ## Requirements
 
 - Docker with the Compose plugin, or [Go and Node.js](#run-from-source) for a native build.
-- A Usenet provider with NNTP access to the `free.pt` group. Check your provider's TLS port and connection limit.
+- A Usenet provider with NNTP access to `free.pt` for spots and `free.willey` for spam reports. Set `NNTP_GROUP` and `NNTP_REPORT_GROUP` in `.env` if your provider uses different names.
 - An NZB downloader, such as SABnzbd or NZBGet, if you want to download the files described by an NZB.
 
 ## Install with Docker Compose
@@ -85,7 +85,7 @@ docker compose exec http ./app spot:retrieve --initial-scan
 
 Open [http://localhost:8000](http://localhost:8000) and sign in. The first scan reads up to 10,000 recent article numbers. Some articles are moderation messages or incomplete posts, so the number of listings will be lower.
 
-The scheduler checks for new spots every 15 minutes and fills in missing details every five minutes. Leave it running. To check progress, open **Admin** or run `docker compose logs -f scheduler`.
+The scheduler checks for new spots and spam reports every 15 minutes and fills in missing details every five minutes. It automatically [backfills reports for existing spots](DOCUMENTATION.md#spam-reports). To check progress, open **Admin** or run `docker compose logs -f scheduler`.
 
 ## Backfill older spots
 
@@ -106,6 +106,7 @@ Run the executable [`spot`](spot) beside `compose.yml` with the `http` service r
 ```sh
 ./spot retrieve
 ./spot backfill --limit=100000 -v
+./spot reports
 ```
 
 `backfill` resumes the parallel overview scan. Omit `--limit` to scan all remaining history. The scheduler fetches full headers in the background. Use `-v` to see worker counts and timings.
