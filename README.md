@@ -79,7 +79,7 @@ The last command prompts for your username, display name, email and password. Ru
 ### 3. Start the website and retrieve your first spots
 
 ```sh
-docker compose up -d --no-build --wait http scheduler mail
+docker compose up -d --no-build --wait http scheduler queue
 docker compose exec http ./app spot:retrieve --initial-scan
 ```
 
@@ -142,9 +142,9 @@ All requested IDs must resolve together. A resolved search accepts any linked ID
 - Set `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL` to the public HTTPS address. The [nginx example](deploy/nginx.conf) proxies requests to port 8000. Set `TRUSTED_PROXIES` to the proxy address seen by SpotEngine. Keep API keys and password reset links out of access logs.
 - Choose a unique `POSTGRES_PASSWORD` before creating the database. Update `DATABASE_URL` for host commands. Compose connects to `db` internally. Set `COMPOSE_DATABASE_URL` explicitly if the password needs URL encoding or you use an external PostgreSQL 19 server.
 - Email password resets are enabled by default. Set `MAILTRAP_API_KEY` and a verified `MAIL_FROM_ADDRESS`. Outside production, set `MAILTRAP_SANDBOX_ID` as well.
-- If another service manages password resets, set `PASSWORD_RESETS_ENABLED=false`. This hides **Forgot password?**, blocks reset links and removes the need for Mailtrap credentials. Signed-in users can still change their password. Imported Spotweb users keep their API keys but need a password before they can sign in. Keep the `mail` worker running for admin cleanup jobs.
-- To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler mail`.
-- Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly.
+- If another service manages password resets, set `PASSWORD_RESETS_ENABLED=false`. This hides **Forgot password?**, blocks reset links and removes the need for Mailtrap credentials. Signed-in users can still change their password. Imported Spotweb users keep their API keys but need a password before they can sign in. Keep the `queue` worker running for admin cleanup jobs.
+- To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler queue`.
+- Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly. Compose stores PostgreSQL files in `data/postgres`. Set `POSTGRES_DATA` to keep them on another disk.
 
 ### Updating
 
@@ -153,8 +153,8 @@ If you pinned a version, update `RELEASE` in `.env` first. Pull the image and up
 ```sh
 docker compose pull http
 docker compose run --rm http migrate --force
-docker compose exec mail ./app queue:restart
-docker compose up -d --no-build --wait http scheduler mail
+docker compose exec queue ./app queue:restart
+docker compose up -d --no-build --wait http scheduler queue
 docker compose ps
 ```
 

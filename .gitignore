@@ -21,4 +21,5 @@
 Thumbs.db
 
 /storage/app/cache
+/data
 /.env.testing

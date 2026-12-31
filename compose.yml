@@ -4,12 +4,12 @@ x-app: &app
     env_file: .env
     environment: &env
         DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-localtest}@db:5432/spotengine?sslmode=disable}
-        SPOTWEB_DB_DSN: ''
+        SPOTWEB_DB_DSN: ""
         SERVER_HOST: 0.0.0.0
         SERVER_PORT: 8000
         SERVER_SHUTDOWN_TIMEOUT: 10
         HASH_DRIVER: argon2id
-        OTEL_SDK_DISABLED: 'true'
+        OTEL_SDK_DISABLED: "true"
     volumes:
         - media:/srv/storage/app/cache
     depends_on:
@@ -24,12 +24,12 @@ services:
             POSTGRES_DB: spotengine
             POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localtest}
         ports:
-            - '127.0.0.1:${DB_HOST_PORT:-55439}:5432'
+            - "127.0.0.1:${DB_HOST_PORT:-55439}:5432"
         volumes:
-            - database:/var/lib/postgresql
+            - ${POSTGRES_DATA:-./data/postgres}:/var/lib/postgresql
         restart: unless-stopped
         healthcheck:
-            test: ['CMD', 'pg_isready', '-U', 'postgres', '-d', 'spotengine']
+            test: ["CMD", "pg_isready", "-U", "postgres", "-d", "spotengine"]
             interval: 3s
             timeout: 3s
             retries: 20
@@ -37,10 +37,14 @@ services:
     http:
         <<: *app
         ports:
-            - '127.0.0.1:${HTTP_HOST_PORT:-8000}:8000'
+            - "127.0.0.1:${HTTP_HOST_PORT:-8000}:8000"
         stop_grace_period: 20s
         healthcheck:
-            test: ['CMD-SHELL', 'wget -q -O /dev/null --header="Host: $${APP_URL#*://}" http://127.0.0.1:8000/ready']
+            test:
+                [
+                    "CMD-SHELL",
+                    'wget -q -O /dev/null --header="Host: $${APP_URL#*://}" http://127.0.0.1:8000/ready',
+                ]
             interval: 15s
             timeout: 4s
             retries: 3
@@ -50,15 +54,14 @@ services:
         init: true
         environment:
             <<: *env
-            TINI_KILL_PROCESS_GROUP: '1'
-        command: ['schedule:work']
+            TINI_KILL_PROCESS_GROUP: "1"
+        command: ["schedule:work"]
         stop_grace_period: 30s
 
-    mail:
+    queue:
         <<: *app
-        command: ['queue:work', '--concurrency=2']
+        command: ["queue:work", "--concurrency=2"]
         stop_grace_period: 30s
 
 volumes:
-    database:
     media:

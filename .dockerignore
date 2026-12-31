@@ -6,6 +6,7 @@
 app
 app.exe
 storage
+data
 node_modules
 public/hot
 public/build

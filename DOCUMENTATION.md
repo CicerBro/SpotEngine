@@ -89,7 +89,7 @@ SpotEngine uses [Spatie’s image optimizer](https://github.com/spatie/image-opt
 
 SpotEngine keeps an optimized file only if it is valid, smaller and has the same dimensions and format. The lossless WebP and AVIF pass also checks the decoded pixels and skips animations.
 
-The scheduler prunes expired files and history daily. A cleanup started from **Admin → Cleanup** runs on the queue worker, so `./app queue:work` or the Compose `mail` service must be running. Cached files can be fetched again while the provider still has the articles.
+The scheduler prunes expired files and history daily. A cleanup started from **Admin → Cleanup** runs on the queue worker, so `./app queue:work` or the Compose `queue` service must be running. Cached files can be fetched again while the provider still has the articles.
 
 ## Legacy signatures and moderation
 
