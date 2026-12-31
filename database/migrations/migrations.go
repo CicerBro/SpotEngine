@@ -22,4 +22,5 @@ var All = []db.Migration{
 	{Name: "2026_12_30_130351_make_media_identifiers_unique", Run: makeMediaIdentifiersUnique},
 	{Name: "2026_12_31_114600_add_tv_and_movie_count_indexes_to_spots", Run: addTVAndMovieCountIndexesToSpots},
 	{Name: "2026_12_31_124200_add_external_id_to_users", Run: addExternalIDToUsers},
+	{Name: "2026_12_31_131400_tune_spots_autovacuum", Run: tuneSpotsAutovacuum},
 }
