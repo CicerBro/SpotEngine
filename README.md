@@ -35,14 +35,16 @@ Enrichment runs separately from the scan. SpotEngine fetched descriptions, image
 
 ## Install with Docker Compose
 
-Run these commands from the repository root. Compose builds the frontend and Go application and starts PostgreSQL 19 for you.
+Run these commands from the repository root. Compose pulls the SpotEngine image from GitHub Container Registry and starts PostgreSQL 19. The web server, scheduler and mail worker share the same image. To pin a version, set `RELEASE` in `.env` to a published tag such as `c481df3`. The default is `latest`.
+
+If the package is private, sign in with `docker login ghcr.io` using an account with read access before pulling the image.
 
 ### 1. Configure SpotEngine
 
 ```sh
 cp -n .env.example .env
 chmod 600 .env
-docker compose build http
+docker compose pull http
 docker compose run --rm --no-deps -T http key:generate --show
 ```
 
@@ -145,10 +147,10 @@ All requested IDs must resolve together. A resolved search accepts any linked ID
 
 ### Updating
 
-After pulling the latest code, rebuild the image and update the database before replacing the running services.
+If you pinned a version, update `RELEASE` in `.env` first. Pull the image and update the database before replacing the running services.
 
 ```sh
-docker compose build http
+docker compose pull http
 docker compose run --rm http migrate --force
 docker compose exec mail ./app queue:restart
 docker compose up -d --no-build --wait http scheduler mail

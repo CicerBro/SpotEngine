@@ -1,10 +1,6 @@
 name: spotengine-go
 x-app: &app
-    image: spotengine-go:${RELEASE:-development}
-    build:
-        context: .
-        args:
-            RELEASE: ${RELEASE:-development}
+    image: ghcr.io/cicerbro/spotengine:${RELEASE:-latest}
     env_file: .env
     environment: &env
         DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-localtest}@db:5432/spotengine?sslmode=disable}
