@@ -5,6 +5,7 @@ usage() {
     cat <<'HELP'
 Usage: ./spot <command> [options]
 
+  migrate [options]                  Apply pending migrations with the current image
   retrieve [options]                 Fetch new spots
   backfill [options]                 Resume parallel overview retrieval
   reports [options]                  Fetch new reports and backfill older ones
@@ -24,7 +25,9 @@ die() {
     exit 2
 }
 
-compose_exec() {
+compose() {
+    local action=$1
+    shift
     local -a docker_cmd=(docker)
     if [[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} && -S /var/run/docker.sock && ! -w /var/run/docker.sock ]]; then
         docker_cmd=(sudo docker)
@@ -32,7 +35,11 @@ compose_exec() {
     if [[ ! -t 0 || ! -t 1 ]]; then
         set -- -T "$@"
     fi
-    exec "${docker_cmd[@]}" compose exec "$@"
+    exec "${docker_cmd[@]}" compose "$action" "$@"
+}
+
+compose_exec() {
+    compose exec "$@"
 }
 
 sync_php() {
@@ -49,6 +56,10 @@ command_name=${1:-help}
 if (( $# )); then shift; fi
 case "$command_name" in
     help|-h|--help) usage ;;
+    migrate)
+        cd "$(dirname "$0")"
+        compose run --rm --no-deps http migrate --force "$@"
+        ;;
     reports)
         cd "$(dirname "$0")"
         compose_exec http ./app spot:retrieve-reports "$@"

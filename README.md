@@ -101,7 +101,7 @@ The [administration guide](DOCUMENTATION.md) covers retrieval, enrichment, batch
 
 ### Command shortcuts
 
-Run the executable [`spot`](spot) beside `compose.yml` with the `http` service running.
+Run the executable [`spot`](spot) beside `compose.yml`. Retrieval uses the running `http` service. `./spot migrate` runs the configured image in a temporary container with `--force` and requires PostgreSQL to be running.
 
 ```sh
 ./spot retrieve
@@ -195,7 +195,7 @@ If you pinned a version, update `RELEASE` in `.env` first. Leave PostgreSQL runn
 
 ```sh
 docker compose pull http scheduler queue
-docker compose run --rm --no-deps http migrate --force
+./spot migrate
 docker compose exec queue ./app queue:restart
 docker compose up -d --no-deps --force-recreate --wait http scheduler queue
 docker compose ps
