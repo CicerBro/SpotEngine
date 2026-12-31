@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/models"
+	"app/services"
 	"app/support/identity"
 )
 
@@ -24,8 +25,8 @@ func (f *Login) Rules() validation.Rules {
 	)
 }
 
-func Create(*web.Request) *web.Response {
-	return inertia.Render("auth/Login")
+func Create(r *web.Request) *web.Response {
+	return inertia.Render("auth/Login", inertia.Props{"loginMessage": services.From(r).LoginMessage})
 }
 
 func Store(r *web.Request) *web.Response {

@@ -62,6 +62,20 @@ func TestBrowserRegistrationNormalizesIdentityAndIssuesCredentials(t *testing.T)
 	client.AssertDatabaseCount("users", 1)
 }
 
+func TestBrowserLoginShowsConfiguredMessage(t *testing.T) {
+	const message = "Reset your password on your profile page."
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"LOGIN_MESSAGE":           message,
+		"PASSWORD_RESETS_ENABLED": "false",
+	}))
+	client.Get("/login").AssertInertia("auth/Login").AssertProp("loginMessage", message)
+}
+
+func TestBrowserLoginIgnoresBlankMessage(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{"LOGIN_MESSAGE": "   "}))
+	client.Get("/login").AssertInertia("auth/Login").AssertProp("loginMessage", "")
+}
+
 func TestBrowserLoginAcceptsNormalizedUsernameOrEmail(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User, func(user *models.User) {

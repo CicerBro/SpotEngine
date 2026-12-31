@@ -144,6 +144,7 @@ All requested IDs must resolve together. A resolved search accepts any linked ID
 - Email password resets are enabled by default. Set `MAILTRAP_API_KEY` and a verified `MAIL_FROM_ADDRESS`. Outside production, set `MAILTRAP_SANDBOX_ID` as well.
 - The [private provisioning API](DOCUMENTATION.md#account-provisioning) is disabled by default. Enable it with `PROVISIONING_API_TOKEN` to manage accounts from another service. Email password resets and public registration have independent settings.
 - If another service manages password resets, set `PASSWORD_RESETS_ENABLED=false`. This hides **Forgot password?**, blocks reset links and removes the need for Mailtrap credentials. Signed-in users can still change their password. Imported Spotweb users keep their API keys but need a password before they can sign in. Keep the `queue` worker running for admin cleanup jobs.
+- Set `LOGIN_MESSAGE` to show a plain-text message below the sign-in button. Leave it blank to hide the message.
 - To allow sign-ups, set `REGISTRATION_OPEN=true`. After changing application settings in `.env`, recreate the services with `docker compose up -d --no-build --wait http scheduler queue`.
 - Back up PostgreSQL and keep the matching `APP_KEY` separately. The database contains user API keys. Protect it and its backups accordingly. Compose stores PostgreSQL files in `data/postgres`. Set `POSTGRES_DATA` to keep them on another disk.
 

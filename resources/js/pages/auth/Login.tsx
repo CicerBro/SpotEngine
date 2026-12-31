@@ -3,7 +3,7 @@ import { AccountField, focusFirstInvalid } from '@/components/account-field';
 import { AuthLayout } from '@/layouts/auth-layout';
 import type { SharedPageProps } from '@/types/page';
 
-export default function Login() {
+export default function Login({ loginMessage }: { loginMessage: string }) {
     const { flash, props } = usePage<SharedPageProps>();
     const status = typeof flash.status === 'string' ? flash.status : props.status;
 
@@ -52,6 +52,7 @@ export default function Login() {
                     </>
                 )}
             </Form>
+            {loginMessage && <p className="alert">{loginMessage}</p>}
             {props.registrationOpen && (
                 <p className="muted">
                     New to SpotEngine?{' '}

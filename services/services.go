@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	laravel "go.laravel.com"
@@ -24,6 +25,7 @@ type Services struct {
 	Defaults                   settings.Values[int]
 	RegistrationOpen           bool
 	PasswordResetsEnabled      bool
+	LoginMessage               string
 	NewznabRateLimit           int
 	ImageBrowserCacheTTL       time.Duration
 	SpotwebDSN                 string
@@ -84,6 +86,7 @@ func New(env *config.Env, app *laravel.App) Services {
 		Defaults:              defaults,
 		RegistrationOpen:      env.Bool("REGISTRATION_OPEN"),
 		PasswordResetsEnabled: PasswordResetsEnabled(env),
+		LoginMessage:          strings.TrimSpace(env.String("LOGIN_MESSAGE")),
 		NewznabRateLimit:      max(1, env.Int("NEWZNAB_RATE_LIMIT_PER_MINUTE", 60)),
 		ImageBrowserCacheTTL:  time.Duration(env.Int("CACHE_IMAGE_BROWSER_DAYS", 30)) * day,
 		SpotwebDSN:            env.String("SPOTWEB_DB_DSN"),
