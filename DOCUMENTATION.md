@@ -4,6 +4,7 @@ For installation and the first scan, see the [README](README.md#install-with-doc
 
 - [Spot retrieval](#spot-retrieval)
 - [Admin settings](#admin-settings)
+- [Account provisioning](#account-provisioning)
 - [Legacy signatures and moderation](#legacy-signatures-and-moderation)
   - [Moderation decisions](#moderation-decisions)
   - [Five-day limit](#five-day-limit)
@@ -90,6 +91,53 @@ SpotEngine uses [Spatie’s image optimizer](https://github.com/spatie/image-opt
 SpotEngine keeps an optimized file only if it is valid, smaller and has the same dimensions and format. The lossless WebP and AVIF pass also checks the decoded pixels and skips animations.
 
 The scheduler prunes expired files and history daily. A cleanup started from **Admin → Cleanup** runs on the queue worker, so `./app queue:work` or the Compose `queue` service must be running. Cached files can be fetched again while the provider still has the articles.
+
+## Account provisioning
+
+The provisioning API lets a trusted service manage member accounts. It is **disabled by default**. When `PROVISIONING_API_TOKEN` is missing or empty, SpotEngine registers no provisioning routes. Email password resets stay enabled unless you explicitly set `PASSWORD_RESETS_ENABLED=false`.
+
+### Setup
+
+1. Run the migrations and create your first administrator before provisioning members. The first-admin command requires an empty users table.
+2. Keep `/internal/` off the public listener, as in the [nginx example](deploy/nginx.conf). Use loopback or a private network with TLS. SpotEngine checks the client IP after applying `TRUSTED_PROXIES`. Configure proxies to overwrite forwarded headers and preserve the host from `APP_URL`. An unlisted proxy can make public clients appear to come from its private IP.
+3. Generate a dedicated token with `openssl rand -hex 32`. Set `PROVISIONING_API_TOKEN` in the server environment and store the same secret in the calling service. A configured token must be at least 32 characters without whitespace. Recreate the HTTP service after changing it. Keep tokens, request headers and credential responses out of logs.
+
+Send `Authorization: Bearer <token>` on every request. Use a permanent, case-sensitive ID from the calling system. IDs accept 1 to 255 ASCII letters, digits, underscores, dots and hyphens, starting with a letter, digit or underscore. Never reuse an ID for another person.
+
+For example, with the private base URL and token in your environment, sync an account with this request.
+
+```sh
+curl --fail-with-body --request PUT "$SPOTENGINE_URL/internal/users/member-42" \
+  --header "Authorization: Bearer $PROVISIONING_API_TOKEN" \
+  --json '{"username":"reader","display_name":"Reader","email":"reader@example.org","active":true}'
+```
+
+### Endpoints
+
+| Method and path | Behavior |
+| --- | --- |
+| `PUT /internal/users/{id}` | Create (`201`) or sync (`200`) the account. Returns `external_id`, `username`, `display_name`, `email` and `active`. |
+| `PATCH /internal/users/{id}` | Send `{"active":false}` to suspend access or `{"active":true}` to restore it. Returns `204`. |
+| `GET /internal/users/{id}/api-key` | Read the current Newznab key as `{"api_key":"…"}`. |
+| `POST /internal/users/{id}/api-key` | Replace the key immediately and return `{"api_key":"…"}`. |
+| `POST /internal/users/{id}/password` | Generate a password, store its hash and return `{"password":"…"}` once. Existing two-factor settings remain in place. |
+| `DELETE /internal/users/{id}` | Permanently delete the account and return `204`. Use suspension for temporary loss of access. |
+
+PUT requires `username` and `email`. The display name defaults to the supplied username. New accounts start active unless you specify otherwise. Omitting `active` on an existing account preserves its status. Repeating PUT preserves credentials. New members get an API key and no initial password or email. They can set a password by email if resets are enabled, or the calling service can generate one. Both POST endpoints take no body and issue a new credential on every call.
+
+Suspension blocks browser and Newznab access, preserving the key for reactivation. Suspension and password generation invalidate sessions and outstanding reset links. SpotEngine records account changes and key reads in `account_security_events`.
+
+Missing or invalid credentials return `401`. Administrators are protected (`403`). Unknown IDs and public IPs return `404`. Identity conflicts and unavailable credentials return `409`. Invalid fields return `422`.
+
+### Link an existing account
+
+Matching names and email addresses never grant control of an existing account. To preserve an imported member's key and history, verify their identity and confirm the link on the server. The first argument is their SpotEngine username and the second is the external ID.
+
+```sh
+docker compose exec http ./app spot:user:link reader member-42
+```
+
+The command refuses administrator accounts, previously linked accounts and IDs already in use.
 
 ## Legacy signatures and moderation
 

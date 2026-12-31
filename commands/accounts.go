@@ -193,11 +193,65 @@ func (i *ImportSpotwebUsers) Run(ctx context.Context, c *console.Console) error 
 	return nil
 }
 
-func accountTarget(ctx context.Context, username string) (models.User, error) {
+type LinkExternalUser struct{}
+
+func (*LinkExternalUser) Name() string { return "spot:user:link" }
+func (*LinkExternalUser) Description() string {
+	return "Link an existing non-admin account to an external provisioning ID"
+}
+
+func (*LinkExternalUser) Arguments() []laravel.Argument {
+	return []laravel.Argument{
+		{Name: "username", Description: "SpotEngine username", Required: true},
+		{Name: "external-id", Description: "Stable ID in the external system", Required: true},
+	}
+}
+
+func (*LinkExternalUser) Run(ctx context.Context, c *console.Console) error {
+	externalID := c.Args[1]
+	if !identity.ValidExternalID(externalID) {
+		return errors.New("invalid provisioning ID")
+	}
+	target, err := findAccount(ctx, c.Args[0])
+	if err != nil {
+		return err
+	}
+	if target.Admin {
+		return actions.ErrProvisioningAdmin
+	}
+	if target.ExternalID != nil {
+		return errors.New("this account already has an external ID")
+	}
+	prompt := fmt.Sprintf("Allow provisioning ID %q to manage %q (%q)?", externalID, target.Username, target.Email)
+	ok, err := c.Confirm(ctx, prompt, false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		c.Info("Link cancelled.")
+		return nil
+	}
+	operator, err := currentOperator()
+	if err != nil {
+		return err
+	}
+	if err := actions.LinkExternalUser(ctx, target, externalID, operator); err != nil {
+		return err
+	}
+	c.Successf("Linked %q to provisioning ID %q.", target.Username, externalID)
+	return nil
+}
+
+func findAccount(ctx context.Context, username string) (models.User, error) {
 	target, err := model.Query[models.User]().WhereEq("username", identity.Normalize(username)).First(db.Writer(ctx))
 	if db.IsNotFound(err) {
 		return target, errors.New("no SpotEngine account matches that username")
 	}
+	return target, err
+}
+
+func accountTarget(ctx context.Context, username string) (models.User, error) {
+	target, err := findAccount(ctx, username)
 	if err != nil {
 		return target, err
 	}

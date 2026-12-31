@@ -2,10 +2,17 @@ package identity
 
 import (
 	"net/mail"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+var externalID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,254}$`)
+
+func ValidExternalID(id string) bool {
+	return externalID.MatchString(id)
+}
 
 func Normalize(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))

@@ -15,6 +15,7 @@ type User struct {
 	model.Model
 
 	ID                    int64                                       `json:"id"`
+	ExternalID            *string                                     `json:"-"`
 	Username              string                                      `json:"username"`
 	DisplayName           string                                      `json:"display_name"`
 	TimeZone              *string                                     `json:"time_zone"`

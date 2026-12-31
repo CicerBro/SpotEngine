@@ -70,7 +70,7 @@ type NewUser struct {
 	FirstAdmin  bool
 }
 
-func CreateUser(ctx context.Context, input NewUser) (models.User, error) {
+func (input NewUser) account() (models.User, error) {
 	user := models.User{
 		Username:    identity.Normalize(input.Username),
 		DisplayName: strings.TrimSpace(input.DisplayName),
@@ -87,7 +87,14 @@ func CreateUser(ctx context.Context, input NewUser) (models.User, error) {
 	if !identity.ValidEmail(user.Email) {
 		return models.User{}, ErrInvalidEmail
 	}
+	return user, nil
+}
 
+func CreateUser(ctx context.Context, input NewUser) (models.User, error) {
+	user, err := input.account()
+	if err != nil {
+		return models.User{}, err
+	}
 	if input.Password != "" || input.FirstAdmin {
 		count := utf8.RuneCountInString(input.Password)
 		if count < 8 || count > 1024 || strings.TrimSpace(input.Password) == "" {
@@ -99,10 +106,13 @@ func CreateUser(ctx context.Context, input NewUser) (models.User, error) {
 		}
 		user.Password = &password
 	}
+	return insertUser(ctx, user, input.FirstAdmin)
+}
 
+func insertUser(ctx context.Context, user models.User, firstAdmin bool) (models.User, error) {
 	for range apiKeyAttempts {
 		created, err := db.TransactionValue(ctx, func(ctx context.Context) (models.User, error) {
-			if input.FirstAdmin {
+			if firstAdmin {
 				if _, err := db.Exec(ctx, "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 					return models.User{}, err
 				}
@@ -259,10 +269,7 @@ func DeleteUser(ctx context.Context, input UserDeletion) error {
 		if target.Admin && !input.AllowAdmin {
 			return ErrAdminDeletionUnconfirmed
 		}
-		if _, err := db.Table("users").WhereEq("id", target.ID).Delete(ctx); err != nil {
-			return err
-		}
-		if err := revokeSessions(ctx, target.ID); err != nil {
+		if err := deleteAccount(ctx, target.ID); err != nil {
 			return err
 		}
 		if !target.Admin {
@@ -272,6 +279,13 @@ func DeleteUser(ctx context.Context, input UserDeletion) error {
 			TargetID: target.ID, ActorID: &input.ActorID, Reason: "Deleted administrator " + target.Username,
 		}, "admin_deleted", "succeeded")
 	})
+}
+
+func deleteAccount(ctx context.Context, id int64) error {
+	if _, err := db.Table("users").WhereEq("id", id).Delete(ctx); err != nil {
+		return err
+	}
+	return revokeSessions(ctx, id)
 }
 
 func lockUsers(ctx context.Context, ids ...int64) (map[int64]*models.User, error) {
@@ -288,6 +302,11 @@ func lockUsers(ctx context.Context, ids ...int64) (map[int64]*models.User, error
 
 func canAdminister(user *models.User) bool {
 	return user != nil && user.Active && user.Admin && !user.MustReenrollTwoFactor
+}
+
+func newSessionGeneration() string {
+	// Laravel uses the 20-character prefix as the factor-free session generation.
+	return str.Random(20) + ":" + str.Random(39)
 }
 
 func revokeSessions(ctx context.Context, id int64) error {

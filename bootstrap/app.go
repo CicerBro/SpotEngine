@@ -57,6 +57,9 @@ func Options() laravel.Options {
 					return errors.New("disable APP_DEBUG in production")
 				}
 			}
+			if err := routes.RegisterProvisioning(app); err != nil {
+				return err
+			}
 			return mails.Register(app, services.PasswordResetsEnabled(app.Env()))
 		},
 		Routes: laravel.Routes{

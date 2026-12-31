@@ -9,7 +9,6 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
-	"go.laravel.com/str"
 
 	"app/support/identity"
 )
@@ -69,11 +68,9 @@ func ResetTwoFactor(ctx context.Context, input TwoFactorReset) error {
 			return recordSecurityEvent(ctx, event, "two_factor_reset", "denied")
 		}
 
-		// Laravel uses the 20-character prefix as the factor-free session generation.
-		rememberToken := str.Random(20) + ":" + str.Random(39)
 		if err := model.Update(ctx, target, db.Values{
 			"two_factor":               nil,
-			"remember_token":           rememberToken,
+			"remember_token":           newSessionGeneration(),
 			"must_reenroll_two_factor": true,
 		}); err != nil {
 			return err
