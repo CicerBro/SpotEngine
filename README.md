@@ -191,19 +191,15 @@ Once mounted, set `POSTGRES_DATA=/var/lib/spotengine/postgres` in `.env` before 
 
 ### Updating
 
-When upgrading from a release that uses `spot_report_refs`, stop the old HTTP service, scheduler and queue worker after pulling the image and before running `./spot migrate`. The migration verifies the counts for existing spots before dropping the references. The previous application cannot serve the catalog after that change. Skip `queue:restart` if the worker is stopped.
-
-If you pinned a version, update `RELEASE` in `.env` first. Leave PostgreSQL running. Pull the shared image, run migrations, then recreate the web server, scheduler and queue worker so all three run the same release.
+If you pinned a version, update `RELEASE` in `.env` first. Leave PostgreSQL running and run the following command from the directory containing `compose.yml`.
 
 ```sh
-docker compose pull http scheduler queue
-./spot migrate
-docker compose exec queue ./app queue:restart
-docker compose up -d --no-deps --force-recreate --wait http scheduler queue
-docker compose ps
+./spot deploy
 ```
 
-Check [`/ready`](http://localhost:8000/ready) to confirm the website can reach the database and find its tables.
+The script pulls the configured image before stopping the web server, scheduler and queue worker. It applies pending migrations with `--force`, recreates those three services, waits for readiness and shows their status. The website is offline during migration and startup. PostgreSQL stays running.
+
+If the pull fails, the current services keep running. If migration fails, the script leaves the application stopped because the old image may no longer support the database schema. Fix the error and rerun `./spot deploy`. Check [`/ready`](http://localhost:8000/ready) to confirm the running release.
 
 ## Run from source
 
