@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"net/http"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/middleware"
@@ -14,18 +16,19 @@ import (
 	"app/handlers/profile"
 	"app/handlers/profilekey"
 	"app/handlers/profilepassword"
+	"app/services"
 	"app/support/identity"
 )
 
 func Profile(route *routing.Router, _ *config.Config) {
-	route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
+	route.Middleware(passwordResetsEnabled{}, auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
 		route.Get("/forgot-password", passwordlinks.Create).Name("password.request")
 		route.Post("/forgot-password", passwordlinks.Store).
 			Middleware(middleware.ThrottlePerMinute(10).WithBucket("password-link")).Name("password.email")
 	})
-	route.Middleware(resetLinkPrivacy{}, auth.RedirectIfAuthenticated{}).
+	route.Middleware(resetLinkPrivacy{}, passwordResetsEnabled{}, auth.RedirectIfAuthenticated{}).
 		Get("/reset-password/{token}", passwordreset.Edit).Name("password.reset")
-	route.Middleware(privateResponse{}, auth.RedirectIfAuthenticated{}, middleware.ThrottlePerMinute(10).WithBucket("password-reset")).
+	route.Middleware(privateResponse{}, passwordResetsEnabled{}, auth.RedirectIfAuthenticated{}, middleware.ThrottlePerMinute(10).WithBucket("password-reset")).
 		Post("/reset-password", passwordreset.Update).Name("password.update")
 
 	route.Middleware(auth.Authenticate{}, identity.RequireTwoFactorEnrollment{}).Group(func(route *routing.Router) {
@@ -41,6 +44,15 @@ func Profile(route *routing.Router, _ *config.Config) {
 			route.Post("/profile/api-key", profilekey.Update).Name("profile.api-key.update")
 		})
 	})
+}
+
+type passwordResetsEnabled struct{}
+
+func (passwordResetsEnabled) Handle(r *web.Request, next web.Next) *web.Response {
+	if !services.From(r).PasswordResetsEnabled {
+		return web.Abort(http.StatusNotFound)
+	}
+	return next(r)
 }
 
 type resetLinkPrivacy struct{}

@@ -1,4 +1,4 @@
-import { Form, Link, router, useHttp } from '@inertiajs/react';
+import { Form, Link, router, useHttp, usePage } from '@inertiajs/react';
 import { KeyRound, Search, ShieldOff, Trash2, UserPlus, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccountField, focusFirstInvalid } from '@/components/account-field';
@@ -6,6 +6,7 @@ import { AdminPagination, type AdminPaginationProps } from '@/components/admin-p
 import { ConfirmDialog, useDialogLightDismiss } from '@/components/confirm-dialog';
 import { CopyButton } from '@/components/copy-button';
 import { AdminLayout } from '@/layouts/admin-layout';
+import type { SharedPageProps } from '@/types/page';
 
 type User = {
     id: number;
@@ -48,6 +49,7 @@ function securityStatus(user: User) {
 }
 
 function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const { passwordResetsEnabled } = usePage<SharedPageProps>().props;
     const dialogRef = useRef<HTMLDialogElement>(null);
     const titleId = useId();
     const adminCheckId = useId();
@@ -127,7 +129,11 @@ function CreateAccountDialog({ open, onClose }: { open: boolean; onClose: () => 
                                 label="Password (optional)"
                                 type="password"
                                 error={errors.password}
-                                hint="Leave blank to let the owner set a password by email."
+                                hint={
+                                    passwordResetsEnabled
+                                        ? 'Leave blank to let the owner set a password by email.'
+                                        : 'Leave blank for API access only. Email password resets are disabled.'
+                                }
                                 autoComplete="new-password"
                             />
                             <label htmlFor={adminCheckId} className="admin-checkbox">

@@ -29,8 +29,20 @@ type Mailtrap struct {
 	setupErr error
 }
 
-func Register(app *laravel.Registrar) error {
+func Register(app *laravel.Registrar, passwordResetsEnabled bool) error {
 	cfg := app.Config()
+	if cfg.App.Env != config.Local && cfg.App.Env != config.Testing {
+		publicURL, err := url.Parse(cfg.App.URL)
+		if err != nil || publicURL.Scheme != "https" || publicURL.Hostname() == "" || publicURL.User != nil ||
+			(publicURL.Path != "" && publicURL.Path != "/") || publicURL.RawQuery != "" || publicURL.Fragment != "" {
+			return errors.New("APP_URL must be the public HTTPS origin")
+		}
+	}
+	if !passwordResetsEnabled {
+		// Workers can still receive reset emails queued before the flag changed.
+		app.Mailer("mailtrap", disabledMailer{})
+		return nil
+	}
 	env := app.Env()
 	transport := newMailtrap(cfg.App.Env, env.String("MAILTRAP_API_KEY"), env.String("MAILTRAP_SANDBOX_ID"))
 
@@ -46,17 +58,14 @@ func Register(app *laravel.Registrar) error {
 			return errors.New("Mailtrap requires a valid MAIL_FROM_ADDRESS")
 		}
 	}
-	if cfg.App.Env != config.Local && cfg.App.Env != config.Testing {
-		publicURL, err := url.Parse(cfg.App.URL)
-		if err != nil || publicURL.Scheme != "https" || publicURL.Hostname() == "" || publicURL.User != nil ||
-			(publicURL.Path != "" && publicURL.Path != "/") || publicURL.RawQuery != "" || publicURL.Fragment != "" {
-			return errors.New("password reset email requires APP_URL to be the public HTTPS origin")
-		}
-	}
 
 	app.Mailer("mailtrap", transport)
 	return nil
 }
+
+type disabledMailer struct{}
+
+func (disabledMailer) Send(context.Context, *laravelmail.Email) error { return nil }
 
 func newMailtrap(env config.Environment, key, sandboxID string) Mailtrap {
 	key = strings.TrimSpace(key)

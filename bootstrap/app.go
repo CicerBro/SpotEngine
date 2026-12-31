@@ -57,7 +57,7 @@ func Options() laravel.Options {
 					return errors.New("disable APP_DEBUG in production")
 				}
 			}
-			return mails.Register(app)
+			return mails.Register(app, services.PasswordResetsEnabled(app.Env()))
 		},
 		Routes: laravel.Routes{
 			Web:    routes.Web,
@@ -107,9 +107,10 @@ func share(r *web.Request) (inertia.Props, error) {
 		}
 	}
 	return inertia.Props{
-		"name":             config.From(r).App.Name,
-		"status":           r.Session().Get("status"),
-		"registrationOpen": services.From(r).RegistrationOpen,
+		"name":                  config.From(r).App.Name,
+		"status":                r.Session().Get("status"),
+		"registrationOpen":      services.From(r).RegistrationOpen,
+		"passwordResetsEnabled": services.From(r).PasswordResetsEnabled,
 		"auth": inertia.Props{
 			"user":                           user,
 			"requires_two_factor_enrollment": u != nil && u.MustReenrollTwoFactor,

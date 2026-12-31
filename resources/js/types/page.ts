@@ -3,6 +3,7 @@ export interface SharedPageProps {
     name?: string;
     status?: string;
     registrationOpen?: boolean;
+    passwordResetsEnabled?: boolean;
     auth?: {
         user: {
             id: string | number;

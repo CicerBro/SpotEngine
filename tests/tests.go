@@ -24,6 +24,7 @@ func testOptions(with []laraveltest.Option) []laraveltest.Option {
 			"SPOTNET_MODERATOR_KEYS": "none",
 			"SPOTNET_VERIFY_LEGACY_POSTER_SIGNATURES": "false",
 			"REGISTRATION_OPEN":                       "false",
+			"PASSWORD_RESETS_ENABLED":                 "true",
 			"SPOTWEB_DB_DSN":                          "",
 			"MAILTRAP_API_KEY":                        "",
 			"MAILTRAP_SANDBOX_ID":                     "",

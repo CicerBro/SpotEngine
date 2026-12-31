@@ -9,7 +9,9 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
+	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/model"
 
@@ -17,6 +19,40 @@ import (
 	"app/models"
 	"app/tests"
 )
+
+func TestDisabledPasswordResetsBlockRequestsAndExistingLinks(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{"PASSWORD_RESETS_ENABLED": "false"}))
+	emails := mailtest.New(client)
+	user := identityUser(t, client, "owner", "existing password")
+
+	client.Get("/login").AssertInertia("auth/Login").AssertProp("passwordResetsEnabled", false)
+	client.Get("/forgot-password").AssertNotFound()
+	client.Post("/forgot-password", url.Values{"email": {user.Email}}).AssertNotFound()
+	client.Get("/reset-password/old-token?email="+url.QueryEscape(user.Email)).AssertNotFound().
+		AssertHeader("Referrer-Policy", "no-referrer")
+	client.Post("/reset-password", nil).AssertNotFound()
+	if len(emails.Queued[auth.ResetPasswordEmail]()) != 0 {
+		t.Fatal("disabled password resets queued an email")
+	}
+
+	client.Post("/login", url.Values{"identity": {user.Email}, "password": {"existing password"}}).
+		AssertRedirectToRoute("spots.index")
+}
+
+func TestDisabledPasswordResetsDiscardPendingMailtrapDelivery(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"PASSWORD_RESETS_ENABLED": "false",
+		"MAIL_MAILER":             "mailtrap",
+	}))
+	http := httpclienttest.New(client).PreventStrayRequests()
+	user := identityUser(t, client, "owner", "")
+	if err := mail.Use("mailtrap").To(user).Send(client.Context(), auth.ResetPasswordEmail{
+		URL: "https://spotengine.test/reset-password/old-token",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	http.AssertNothingSent()
+}
 
 func TestImportedAccountSetsItsFirstPasswordByEmail(t *testing.T) {
 	client := tests.New(t)
@@ -30,6 +66,7 @@ func TestImportedAccountSetsItsFirstPasswordByEmail(t *testing.T) {
 	api := "/api?t=search&apikey=" + url.QueryEscape(originalKey)
 	client.Get(api).AssertOK()
 
+	client.Get("/login").AssertInertia("auth/Login").AssertProp("passwordResetsEnabled", true)
 	client.Get("/forgot-password").AssertInertia("auth/ForgotPassword")
 	const status = "If the email address is on file, a password reset link will be sent."
 	client.Post("/forgot-password", url.Values{"email": {"unknown@spotengine.test"}}).

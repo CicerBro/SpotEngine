@@ -3,7 +3,7 @@ import { AccountField, focusFirstInvalid } from '@/components/account-field';
 import { AuthLayout } from '@/layouts/auth-layout';
 import type { SharedPageProps } from '@/types/page';
 
-export default function Login({ registrationOpen }: { registrationOpen: boolean }) {
+export default function Login() {
     const { flash, props } = usePage<SharedPageProps>();
     const status = typeof flash.status === 'string' ? flash.status : props.status;
 
@@ -40,9 +40,11 @@ export default function Login({ registrationOpen }: { registrationOpen: boolean 
                                 <input name="remember" type="checkbox" value="1" />
                                 Remember me
                             </label>
-                            <Link href="/forgot-password" className="text-link">
-                                Forgot password?
-                            </Link>
+                            {props.passwordResetsEnabled && (
+                                <Link href="/forgot-password" className="text-link">
+                                    Forgot password?
+                                </Link>
+                            )}
                         </div>
                         <button className="btn btn-primary" type="submit" disabled={processing}>
                             Sign in
@@ -50,7 +52,7 @@ export default function Login({ registrationOpen }: { registrationOpen: boolean 
                     </>
                 )}
             </Form>
-            {registrationOpen && (
+            {props.registrationOpen && (
                 <p className="muted">
                     New to SpotEngine?{' '}
                     <Link href="/register" className="text-link">
